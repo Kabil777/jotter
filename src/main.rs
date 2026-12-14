@@ -269,7 +269,11 @@ async fn run(
         if sync {
             let _ = crossterm::queue!(std::io::stdout(), BeginSynchronizedUpdate);
         }
+        let start = std::time::Instant::now();
         let drawn = terminal.draw(|frame| ui::draw(frame, app));
+        if !sync {
+            ::log::debug!("image: transmit frame {:.1} ms", start.elapsed().as_secs_f64() * 1e3);
+        }
         // ended even when the draw failed: a terminal left inside a
         // synchronized update stops painting until its timeout
         if sync {

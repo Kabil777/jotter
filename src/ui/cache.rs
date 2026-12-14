@@ -519,11 +519,9 @@ impl Rendered {
         let picker = self.picker.as_ref()?;
         let mut entry = self.sized(want, full)?;
         let (w, h) = entry.px;
-        let img = if (w, h) != (img.width(), img.height()) {
-            img.resize_exact(w, h, image::imageops::FilterType::Lanczos3)
-        } else {
-            img
-        };
+        let (from, start) = ((img.width(), img.height()), std::time::Instant::now());
+        let img = if (w, h) != (img.width(), img.height()) { resize(img, w, h) } else { img };
+        let resized = start.elapsed();
         // kitty: our own id, so the terminal's copy can be deleted on drop
         entry.proto = Some(if picker.protocol_type() == ProtocolType::Kitty {
             use std::sync::atomic::{AtomicU32, Ordering};
@@ -546,6 +544,13 @@ impl Rendered {
         } else {
             SlicedProtocol::new(picker, img, None).ok()?
         });
+        // with --log: where an inline animation's frame time goes
+        log::debug!(
+            "image {from:?} -> {:?}: resize {:.1} ms, encode {:.1} ms",
+            (w, h),
+            resized.as_secs_f64() * 1e3,
+            (start.elapsed() - resized).as_secs_f64() * 1e3
+        );
         Some(entry)
     }
 
@@ -605,7 +610,16 @@ impl Rendered {
         let data = output.get("data")?;
         for mime in ["image/png", "image/jpeg", "image/gif"] {
             let Some(v) = data.get(mime) else { continue };
-            return image::load_from_memory(&b64_bytes(v)?).ok().map(crate::recolor::apply);
+            let start = std::time::Instant::now();
+            let img = image::load_from_memory(&b64_bytes(v)?).ok()?;
+            let decoded = start.elapsed();
+            let img = crate::recolor::apply(img);
+            log::debug!(
+                "image: decode {:.1} ms, recolor {:.1} ms",
+                decoded.as_secs_f64() * 1e3,
+                (start.elapsed() - decoded).as_secs_f64() * 1e3
+            );
+            return Some(img);
         }
         let svg = join_multiline(data.get("image/svg+xml")?);
         Some(crate::recolor::apply(image::DynamicImage::ImageRgba8(crate::latex::render_svg(
@@ -747,6 +761,18 @@ pub(super) fn image_scale(font_height: u16) -> f32 {
     match crate::config::get().image_scale {
         s if s > 0.0 => s,
         _ => (font_height as f32 / 17.0).max(1.0),
+    }
+}
+
+/// `img` at exactly `w` x `h` pixels, Lanczos3, alpha-weighted. SIMD: the
+/// image crate's own resize takes 85 ms for a terminal-wide frame, which
+/// held an inline animation to a few frames a second.
+pub(super) fn resize(img: image::DynamicImage, w: u32, h: u32) -> image::DynamicImage {
+    let src = image::DynamicImage::ImageRgba8(img.into_rgba8());
+    let mut dst = image::DynamicImage::new_rgba8(w, h);
+    match fast_image_resize::Resizer::new().resize(&src, &mut dst, None) {
+        Ok(()) => dst,
+        Err(_) => src.resize_exact(w, h, image::imageops::FilterType::Lanczos3),
     }
 }
 

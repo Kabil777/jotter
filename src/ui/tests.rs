@@ -11,6 +11,23 @@ use crate::notebook::Notebook;
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
 
+/// The resize gives the size asked for and weights colour by alpha: a red
+/// line on a transparent background stays red instead of darkening towards
+/// the transparent pixels' black.
+#[test]
+fn resize_keeps_colour_next_to_transparency() {
+    let mut img = image::RgbaImage::new(10, 10);
+    for y in 0..10 {
+        img.put_pixel(5, y, image::Rgba([255, 0, 0, 255]));
+    }
+    let out = resize(image::DynamicImage::ImageRgba8(img), 23, 17).to_rgba8();
+    assert_eq!(out.dimensions(), (23, 17));
+    assert!(out.pixels().any(|p| p[3] > 200), "the line is gone");
+    for p in out.pixels().filter(|p| p[3] > 32) {
+        assert!(p[0] > 230 && p[1] < 16 && p[2] < 16, "{p:?}");
+    }
+}
+
 /// A dropped image's delete is held back for the flush after the next
 /// frame, so its replacement is on screen first.
 #[test]
