@@ -4,7 +4,9 @@
 # integration, rendering the frames) runs off camera: ten seconds of a
 # progress bar, which has its own clip.
 # the Mandelbrot palette stays, and the fixed-point matrix renders at its natural size
-config {recolor_plots: false, max_image_rows: 16, max_math_rows: 6}
+# image_scale 1: the frames are rendered at the terminal's width (chaos.py) and
+# shown pixel for pixel, instead of enlarged by a percent to fill it
+config {recolor_plots: false, image_scale: 1, max_image_rows: 16, max_math_rows: 6}
 send "jotter chaos.ipynb" --delay 0ms
 key enter
 wait-for "○ idle"

@@ -5,7 +5,9 @@ from matplotlib.colors import LinearSegmentedColormap
 
 gold = LinearSegmentedColormap.from_list("gold", ["#000764", "#206bcb", "#edffff", "#ffaa00", "#000200", "#000764"])
 
-def escape(w, cx=-0.743643, cy=0.131825, W=360, H=216, n=300):
+# W x H: one sample per pixel of the frame's right half (6.5 x 3.6 in at 140 dpi);
+# fewer show as blocks once the terminal enlarges the frame
+def escape(w, cx=-0.743643, cy=0.131825, W=910, H=504, n=300):
     c = np.add.outer(1j*np.linspace(cy-w*.6, cy+w*.6, H), np.linspace(cx-w, cx+w, W)).ravel()
     k = np.full(c.size, np.nan); idx = np.arange(c.size); z = np.zeros_like(c); cc = c.copy()
     for i in range(n):
