@@ -9,6 +9,7 @@ mod notebook;
 mod nvim;
 mod percent;
 mod recolor;
+mod shm;
 mod ui;
 
 use std::path::PathBuf;
@@ -179,7 +180,20 @@ async fn main() -> Result<()> {
         );
     }
     app.spawn_kernel();
-    let (palette, enhanced) = recolor::query();
+    // kitty graphics on this machine: images go through shared memory. Not
+    // under tmux: the terminal's reply comes after tmux's own to the same
+    // round trip (and would be read as keys), and a session can be attached
+    // from another machine later.
+    let probe = picker
+        .as_ref()
+        .filter(|p| {
+            p.protocol_type() == ratatui_image::picker::ProtocolType::Kitty && !p.tmux_detected()
+        })
+        .and_then(|_| shm::probe());
+    let (palette, enhanced, reply) = recolor::query(probe.as_deref().unwrap_or(""));
+    if probe.is_some() {
+        shm::probe_done(&reply);
+    }
     recolor::init(palette.filter(|_| picker.is_some() && config::get().recolor_plots));
     // kitty keeps images across a crashed session: drop them all
     if picker
@@ -196,8 +210,9 @@ async fn main() -> Result<()> {
 
     app.keyboard_protocol = enhanced;
     ::log::info!(
-        "terminal: graphics {}, keyboard protocol {}",
+        "terminal: graphics {}{}, keyboard protocol {}",
         app.rendered.graphics_summary(),
+        if shm::enabled() { " through shared memory" } else { "" },
         if enhanced { "kitty" } else { "legacy" }
     );
     enter_extras(enhanced);
@@ -266,6 +281,7 @@ async fn run(
         // images at all, which blanks frames of an inline animation. Such
         // a frame is a single write anyway.
         let sync = !ui::take_kitty_transmit();
+        let _ = ui::flush_kitty_transmits(&mut std::io::stdout());
         if sync {
             let _ = crossterm::queue!(std::io::stdout(), BeginSynchronizedUpdate);
         }
