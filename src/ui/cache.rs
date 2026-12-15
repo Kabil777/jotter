@@ -10,7 +10,7 @@ use ratatui::{
 use ratatui_image::{
     picker::{Capability, Picker, ProtocolType},
     protocol::kitty::Kitty,
-    sliced::SlicedProtocol,
+    sliced::{SignedPosition, SlicedImage, SlicedProtocol},
 };
 use serde_json::Value;
 use syntect::{
@@ -23,7 +23,7 @@ use unicode_width::UnicodeWidthChar;
 
 use super::{
     ERROR_STYLE, GUTTER, OUTPUT_STYLE, STDERR_STYLE,
-    block::{CellBlock, InlineImage, KITTY_TRANSMIT, KittyImage},
+    block::{CellBlock, InlineImage, KITTY_TRANSMIT, KittyImage, queue_kitty_transmit},
     max_image_rows,
 };
 use crate::notebook::{Cell, Notebook, join_multiline};
@@ -535,12 +535,14 @@ impl Rendered {
             let size = ratatui::layout::Size::new(entry.cols, entry.rows);
             let compress = picker.capabilities().contains(&Capability::KittyCompression);
             let tmux = picker.tmux_detected();
-            let kitty =
-                Kitty::new(pad_to_cells(img, size, picker.font_size()), size, id, tmux, compress)
-                    .ok()?;
+            let img = pad_to_cells(img, size, picker.font_size());
+            let proto = match kitty_shm(&img, size, id) {
+                Some(proto) => proto,
+                None => SlicedProtocol::Kitty(Kitty::new(img, size, id, tmux, compress).ok()?),
+            };
             entry.kitty = Some(KittyImage { id, tmux });
             KITTY_TRANSMIT.store(true, std::sync::atomic::Ordering::Relaxed);
-            SlicedProtocol::Kitty(kitty)
+            proto
         } else {
             SlicedProtocol::new(picker, img, None).ok()?
         });
@@ -774,6 +776,39 @@ pub(super) fn resize(img: image::DynamicImage, w: u32, h: u32) -> image::Dynamic
         Ok(()) => dst,
         Err(_) => src.resize_exact(w, h, image::imageops::FilterType::Lanczos3),
     }
+}
+
+/// `img` as kitty image `id` sent through shared memory (see `crate::shm`):
+/// its transmit is queued for the next frame, and what comes back only
+/// draws the placeholders. None when shared memory is not in use.
+pub(super) fn kitty_shm(
+    img: &image::DynamicImage,
+    size: ratatui::layout::Size,
+    id: u32,
+) -> Option<SlicedProtocol> {
+    if !crate::shm::enabled() {
+        return None;
+    }
+    let rgba = match img.as_rgba8() {
+        Some(rgba) => std::borrow::Cow::Borrowed(rgba),
+        None => std::borrow::Cow::Owned(img.to_rgba8()),
+    };
+    let seq = crate::shm::transmit(id, rgba.dimensions(), rgba.as_raw())?;
+    queue_kitty_transmit(&seq);
+    kitty_placeholders(size, id)
+}
+
+/// A kitty image that only draws its placeholders. ratatui-image sends an
+/// image's pixels along with its first render, so that render happens
+/// here, of a single transparent pixel, into a buffer nobody shows.
+pub(super) fn kitty_placeholders(size: ratatui::layout::Size, id: u32) -> Option<SlicedProtocol> {
+    use ratatui::widgets::Widget;
+    let pixel = image::DynamicImage::new_rgba8(1, 1);
+    let proto = SlicedProtocol::Kitty(Kitty::new(pixel, size, id, false, false).ok()?);
+    let area = Rect::new(0, 0, 1, 1);
+    SlicedImage::new(&proto, SignedPosition { x: 0, y: 0 })
+        .render(area, &mut ratatui::buffer::Buffer::empty(area));
+    Some(proto)
 }
 
 /// `img` centred on a transparent canvas of exactly `size` cells. kitty

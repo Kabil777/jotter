@@ -28,6 +28,34 @@ fn resize_keeps_colour_next_to_transparency() {
     }
 }
 
+/// The placeholders of an image sent through shared memory carry no
+/// transmit of their own: the crate's would replace the image with its
+/// single pixel.
+#[test]
+fn kitty_placeholders_transmit_nothing() {
+    use ratatui::widgets::Widget;
+    let size = ratatui::layout::Size::new(3, 2);
+    let proto = kitty_placeholders(size, 7_000_003).unwrap();
+    let area = Rect::new(0, 0, 3, 2);
+    let mut buf = ratatui::buffer::Buffer::empty(area);
+    ratatui_image::sliced::SlicedImage::new(&proto, (0, 0).into()).render(area, &mut buf);
+    for cell in buf.content() {
+        assert!(cell.symbol().starts_with('\u{10EEEE}'), "{:?}", cell.symbol());
+    }
+}
+
+/// Shared-memory transmits wait for the flush before the next frame.
+#[test]
+fn kitty_transmits_wait_for_the_flush() {
+    queue_kitty_transmit("\x1b_Gi=7000004,t=s;x\x1b\\");
+    let mut out = Vec::new();
+    flush_kitty_transmits(&mut out).unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("i=7000004,t=s"));
+    let mut out = Vec::new();
+    flush_kitty_transmits(&mut out).unwrap();
+    assert!(!String::from_utf8(out).unwrap().contains("7000004"));
+}
+
 /// A dropped image's delete is held back for the flush after the next
 /// frame, so its replacement is on screen first.
 #[test]

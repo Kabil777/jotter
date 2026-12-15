@@ -40,6 +40,21 @@ pub(super) struct KittyImage {
 /// image (a `display` handle, a re-run cell) until the redraw.
 static KITTY_DELETES: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
+/// Shared-memory transmits (see `crate::shm`) of the images created since
+/// the last frame, written just before the frame that places them.
+static KITTY_TRANSMITS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+pub(super) fn queue_kitty_transmit(seq: &str) {
+    if let Ok(mut transmits) = KITTY_TRANSMITS.lock() {
+        transmits.push_str(seq);
+    }
+}
+
+/// Write the transmits queued since the last call; call before a draw.
+pub fn flush_kitty_transmits(out: &mut impl std::io::Write) -> std::io::Result<()> {
+    flush(&KITTY_TRANSMITS, out)
+}
+
 /// A kitty image was created since the last frame, so that frame carries
 /// its transmit (see the synchronized update in the main loop).
 pub(super) static KITTY_TRANSMIT: std::sync::atomic::AtomicBool =
@@ -61,14 +76,23 @@ impl Drop for KittyImage {
         if let Ok(mut deletes) = KITTY_DELETES.lock() {
             deletes.push_str(&seq);
         }
+        // its pixels, if the terminal never read them (it unlinks what it
+        // reads): dropped before a frame sent the transmit
+        if crate::shm::enabled() {
+            crate::shm::unlink(&crate::shm::name(self.id));
+        }
     }
 }
 
 /// Write the deletes queued since the last call; call after a draw.
 pub fn flush_kitty_deletes(out: &mut impl std::io::Write) -> std::io::Result<()> {
-    let deletes = KITTY_DELETES.lock().map(|mut d| std::mem::take(&mut *d)).unwrap_or_default();
-    if !deletes.is_empty() {
-        out.write_all(deletes.as_bytes())?;
+    flush(&KITTY_DELETES, out)
+}
+
+fn flush(queue: &std::sync::Mutex<String>, out: &mut impl std::io::Write) -> std::io::Result<()> {
+    let queued = queue.lock().map(|mut q| std::mem::take(&mut *q)).unwrap_or_default();
+    if !queued.is_empty() {
+        out.write_all(queued.as_bytes())?;
         out.flush()?;
     }
     Ok(())

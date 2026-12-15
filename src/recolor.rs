@@ -35,15 +35,14 @@ fn palette() -> Option<Palette> {
 /// arrives instead of running into the timeout. One round trip for both,
 /// which is why the keyboard question rides along here. Needs raw mode,
 /// and must run before anything else reads stdin.
-pub fn query() -> (Option<Palette>, bool) {
+pub fn query(extra: &str) -> (Option<Palette>, bool, Vec<u8>) {
     use std::io::Write;
     let mut out = std::io::stdout();
-    if out
-        .write_all(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u\x1b[c")
+    if write!(out, "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b[?u{extra}\x1b[c")
         .and_then(|()| out.flush())
         .is_err()
     {
-        return (None, false);
+        return (None, false, Vec::new());
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
     let mut buf = Vec::new();
@@ -64,7 +63,7 @@ pub fn query() -> (Option<Palette>, bool) {
         }
         buf.extend_from_slice(&chunk[..n as usize]);
     }
-    (parse_reply(&buf), has_keyboard_flags(&buf))
+    (parse_reply(&buf), has_keyboard_flags(&buf), buf)
 }
 
 /// Keyboard protocol reply: `ESC [ ? <flags> u` (DA1 is `ESC [ ? … c`).
