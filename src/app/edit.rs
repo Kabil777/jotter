@@ -152,6 +152,10 @@ impl App {
             let _ = editor.input(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
         }
         self.editor = Some(editor);
+        if crate::config::get().ui.fullscreen_on_edit {
+            self.fullscreen = true;
+            self.view.scroll = 0;
+        }
     }
 
     /// The editor backend: nvim when `use_nvim`, else the builtin. A failed
@@ -166,10 +170,20 @@ impl App {
         let user_config = crate::config::get().nvim_user_config;
         let existing = self.nvim.take();
         let had_existing = existing.is_some();
-        // first edit: take the background spawn (waits if it's still loading)
-        let started = self.nvim_spawn.take().map(|h| {
-            h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("nvim spawn thread panicked")))
-        });
+        // first edit: take the background spawn if it has finished; if nvim is
+        // still loading (heavy user config), use builtin for this edit instead
+        // of freezing the UI.
+        let started = match self.nvim_spawn.take() {
+            Some(h) if h.is_finished() => Some(
+                h.join().unwrap_or_else(|_| Err(anyhow::anyhow!("nvim spawn thread panicked"))),
+            ),
+            Some(h) => {
+                self.nvim_spawn = Some(h);
+                self.message = Some("nvim still loading — using builtin for this edit".into());
+                return Backend::Builtin(Editor::new(source));
+            }
+            None => None,
+        };
         let opened = existing
             .map(Ok)
             .or(started)

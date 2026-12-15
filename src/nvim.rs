@@ -568,15 +568,11 @@ impl NvimCell {
                     "nvim_buf_set_name",
                     vec![buf.clone(), format!("jotter://{cell_key}").into()],
                 )?;
-                // acwrite: :w fires our BufWriteCmd hook instead of hitting
-                // disk; undolevels=-1 keeps the initial fill out of undo
-                // history (u must not empty a freshly opened cell)
-                session.cmd("setlocal buftype=acwrite undolevels=-1")?;
-                // filetype fires FileType autocmds (ftplugins, user config);
-                // alphanumerics only, it goes through an Ex command
                 let ft: String = filetype.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-                if !ft.is_empty() {
-                    session.cmd(&format!("setlocal filetype={ft}"))?;
+                if ft.is_empty() {
+                    session.cmd("setlocal buftype=acwrite undolevels=-1")?;
+                } else {
+                    session.cmd(&format!("setlocal buftype=acwrite undolevels=-1 filetype={ft}"))?;
                 }
                 session.req(
                     "nvim_buf_set_lines",

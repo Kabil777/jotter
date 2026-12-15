@@ -335,7 +335,7 @@ async fn run(
                 // so the screen shows the newest frame instead of freezing
                 // behind the backlog.
                 let mut queued = vec![event];
-                while let Ok(event) = kernel_events.try_recv() {
+                while queued.len() < 256 && let Ok(event) = kernel_events.try_recv() {
                     queue_kernel_event(&mut queued, event);
                 }
                 for event in queued {

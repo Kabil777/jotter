@@ -339,11 +339,11 @@ fn images_never_force_an_output_viewport() {
         rendered: true,
         ..CellBlock::empty()
     };
-    block.rewrap(0);
+    block.rewrap(0, GUTTER, 0);
     assert_eq!(block.window(), (0, rows + 1, false), "plot arrives whole");
     // only genuine text spam scrolls: image rows extend the budget
     block.lines.extend(vec![Line::raw(""); 40]);
-    block.rewrap(0);
+    block.rewrap(0, GUTTER, 0);
     let (start, shown, footer) = block.window();
     assert!(footer);
     assert_eq!(shown, max_output_rows() + rows);
@@ -698,7 +698,8 @@ fn docs_pager_is_only_as_large_as_its_content() {
     let draw = |text: &str, top: usize| {
         let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
         let mut pager = crate::app::Pager { title: "docs".into(), text: text.into(), top };
-        t.draw(|f| draw_pager(f, &mut pager)).unwrap();
+        let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+        t.draw(|f| draw_pager(f, &mut pager, &theme)).unwrap();
         (buffer_rows(&t), pager.top)
     };
     let (rows, _) = draw("Type: int\nDocstring: x", 0);
@@ -758,18 +759,21 @@ fn overlays_are_padded_and_help_is_grouped() {
     let help = |w, h, filter: &str, top| {
         let state =
             std::cell::RefCell::new(crate::app::Help { filter: filter.into(), typing: false, top });
-        let rows = render(w, h, &|f| draw_help(f, &mut state.borrow_mut()));
+        let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+        let rows = render(w, h, &|f| draw_help(f, &mut state.borrow_mut(), &theme));
         (rows, state.into_inner().top)
     };
     let (rows, _) = help(120, 45, "", 0);
     let all = rows.join("\n");
     if std::env::var_os("JOTTER_SHOW").is_some() {
+        let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
         println!("{all}");
         println!(
             "{}",
             render(100, 14, &|f| draw_debug(
                 f,
-                "jotter 0.1.0\ncell 1/2 · id a1 · code\nrender: src 1 · out 40"
+                "jotter 0.1.0\ncell 1/2 · id a1 · code\nrender: src 1 · out 40",
+                &theme
             ))
             .join("\n")
         );
@@ -823,6 +827,7 @@ fn draw_windows_long_output_and_renders_cells() {
     app.rendered = Rendered::build(&app.notebook, None, Default::default());
     // wide enough for the status line to show the whole temp path (macOS
     // puts it under /var/folders/<random>/T) and still the cell counter
+    app.cell_style = crate::config::CellStyle::Gutter;
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 30)).unwrap();
     terminal.draw(|f| draw(f, &mut app)).unwrap();
     let rows = buffer_rows(&terminal);
@@ -1094,6 +1099,7 @@ fn visual_selection_marks_its_cells_in_the_gutter() {
     std::fs::remove_file(&path).ok();
     app.visual = Some(0);
     app.selected = 1;
+    app.cell_style = crate::config::CellStyle::Gutter;
     app.rendered = Rendered::build(&app.notebook, None, Default::default());
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(40, 12)).unwrap();
     terminal.draw(|f| draw(f, &mut app)).unwrap();
@@ -1106,7 +1112,8 @@ fn visual_selection_marks_its_cells_in_the_gutter() {
         let y = rows.iter().position(|r| r.trim_end() == format!("▌ {src}"));
         terminal.backend().buffer()[(0, y.unwrap() as u16)].fg
     };
-    assert_eq!((fg("a"), fg("b")), (VISUAL_COLOR, VISUAL_COLOR));
+    let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+    assert_eq!((fg("a"), fg("b")), (theme.border_visual, theme.border_visual));
     assert_eq!(fg("c"), Color::Cyan, "outside the selection");
     assert!(rows.last().unwrap().contains("V-LINE"));
 }
@@ -1125,6 +1132,7 @@ fn zt_zz_zb_place_the_selected_cell() {
     std::fs::remove_file(&path).ok();
     app.rendered = Rendered::build(&app.notebook, None, Default::default());
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 13)).unwrap();
+    app.cell_style = crate::config::CellStyle::Gutter;
     app.selected = 15;
     let mut row_of_c15 = |app: &mut crate::app::App, keys: &str| {
         for c in keys.chars() {
@@ -1159,6 +1167,7 @@ fn page_keys_move_the_selection_and_the_view_together() {
     let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
     std::fs::remove_file(&path).ok();
     app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    app.cell_style = crate::config::CellStyle::Gutter;
     // 12 body rows; each cell is header + source + separator: 4 cells a screen
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(30, 13)).unwrap();
     // press, draw; the selected cell and the screen row of its source
@@ -1261,4 +1270,152 @@ fn log_rows_hang_under_the_message() {
     // unwrapped: one row; too narrow to hang: the whole line wraps
     assert_eq!(text(log_rows(&e, 5, 50, true)).len(), 1);
     assert!(text(log_rows(&e, 4, 30, false))[1].starts_with(|c: char| c != ' '));
+}
+
+#[test]
+fn bordered_cards_render_box_and_output_divider() {
+    let path = std::env::temp_dir().join(format!("jotter-bordered-{}.ipynb", std::process::id()));
+    let nb_json = serde_json::json!({
+        "cells": [{
+            "cell_type": "code",
+            "execution_count": 1,
+            "metadata": {},
+            "source": ["x = 42"],
+            "outputs": [{"output_type": "stream", "name": "stdout", "text": ["42\n"]}]
+        }],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 22)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+    let all = rows.join("\n");
+    assert!(rows[0].starts_with("╭─") && rows[0].contains("In [1]") && rows[0].ends_with('╮'), "{all}");
+    assert!(all.contains("│ x = 42"), "{all}");
+    assert!(all.contains("├─ output "), "{all}");
+    assert!(all.contains("│ 42"), "{all}");
+    assert!(all.contains("╰───"), "{all}");
+}
+
+#[test]
+fn fullscreen_stacked_and_split_render_selected_cell_only() {
+    let path = std::env::temp_dir().join(format!("jotter-fs-{}.ipynb", std::process::id()));
+    let nb_json = serde_json::json!({
+        "cells": [
+            {
+                "cell_type": "code", "execution_count": 1, "metadata": {},
+                "source": ["first_cell"], "outputs": [{"output_type": "stream", "name": "stdout", "text": ["out_one\n"]}]
+            },
+            {
+                "cell_type": "code", "execution_count": 2, "metadata": {},
+                "source": ["second_cell"], "outputs": []
+            }
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    app.fullscreen = true;
+    app.fullscreen_layout = crate::config::FullscreenLayout::Stacked;
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let stacked = buffer_rows(&terminal).join("\n");
+    assert!(stacked.contains("first_cell") && stacked.contains("out_one"));
+    assert!(!stacked.contains("second_cell"), "other cell hidden in fullscreen:\n{stacked}");
+    assert!(stacked.contains("[FULL]"));
+
+    app.fullscreen_layout = crate::config::FullscreenLayout::Split;
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+    let split = rows.join("\n");
+    assert!(split.contains("first_cell") && split.contains("out_one"));
+    assert!(split.contains("[SPLIT]"));
+    // source on the left, output on the right on the same row
+    assert!(rows.iter().any(|r| r.contains("first_cell") && r.contains("out_one")), "{split}");
+}
+
+#[test]
+fn output_menu_and_viewer_render_and_filter() {
+    let menu = crate::app::OutputMenu { selected: 0, has_image: false, collapsed: false, out_lines: 3 };
+    let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 14)).unwrap();
+    t.draw(|f| draw_output_menu(f, &menu, &theme)).unwrap();
+    let menu_text = buffer_rows(&t).join("\n");
+    assert!(menu_text.contains("output menu · 3 lines"));
+    assert!(menu_text.contains("View output fullscreen"));
+
+    let mut block = CellBlock::empty();
+    block.lines = vec![Line::raw("src"), Line::raw("alpha line"), Line::raw("beta line")];
+    block.src_lines = 1;
+    let mut view = crate::app::OutputView {
+        top: 0,
+        x: 0,
+        wrap: true,
+        filter: "beta".into(),
+        typing: false,
+    };
+    t.draw(|f| draw_output_view(f, &mut view, 0, &block, &theme)).unwrap();
+    let view_text = buffer_rows(&t).join("\n");
+    assert!(view_text.contains("beta line"));
+    assert!(!view_text.contains("alpha line"));
+}
+
+#[test]
+fn ui_theme_presets_and_hex_overrides() {
+    let mut colors = crate::config::UiColors::default();
+    colors.accent = Some("#123456".into());
+    colors.border = Some("red".into());
+    let theme = UiTheme::resolve(crate::config::UiThemePreset::TokyoNight, &colors);
+    assert_eq!(theme.accent, ratatui::style::Color::Rgb(0x12, 0x34, 0x56));
+    assert_eq!(theme.border, ratatui::style::Color::Red);
+}
+
+#[test]
+fn code_cell_line_numbers_vpadding_and_image_cap() {
+    let path = std::env::temp_dir().join(format!("jotter-ln-{}.ipynb", std::process::id()));
+    let nb_json = serde_json::json!({
+        "cells": [{
+            "cell_type": "code",
+            "execution_count": 1,
+            "metadata": {},
+            "source": ["a = 1\nb = 2"],
+            "outputs": []
+        }],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('g'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('l'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(app.show_line_numbers);
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+    // row 0: top border, row 1: top vpadding, row 2: line 1, row 3: line 2, row 4: bottom vpadding, row 5: bottom border
+    assert!(rows[0].starts_with("╭─"), "{rows:?}");
+    assert_eq!(rows[1].trim(), "│                                                          │".trim(), "{rows:?}");
+    assert!(rows[2].contains(" 1   a = 1"), "{rows:?}");
+    assert!(rows[3].contains(" 2   b = 2"), "{rows:?}");
+    assert!(rows[5].starts_with("╰─"), "{rows:?}");
+
+    // 40% image height cap
+    app.rendered.set_viewport_height(25);
+    assert_eq!(app.rendered.max_view_img_rows, 10);
 }

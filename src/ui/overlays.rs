@@ -10,14 +10,20 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use super::{block::wrap_lines, cache::Rendered};
+use super::{block::wrap_lines, cache::Rendered, theme::UiTheme};
 
 /// Floating panel: clears `area`, draws a rounded border with the title on
 /// top, an optional hint on the bottom edge, and one column of horizontal
 /// padding. Returns the content area.
-fn modal(frame: &mut Frame, area: Rect, title: &str, hint: &str) -> Rect {
+pub(super) fn modal(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    hint: &str,
+    theme: &UiTheme,
+) -> Rect {
     use ratatui::widgets::{Block, BorderType, Clear, Padding};
-    let dim = Style::new().fg(Color::DarkGray);
+    let dim = Style::new().fg(theme.border);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(dim)
@@ -25,7 +31,7 @@ fn modal(frame: &mut Frame, area: Rect, title: &str, hint: &str) -> Rect {
     if !title.is_empty() {
         block = block.title(Span::styled(
             format!(" {title} "),
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD),
         ));
     }
     if !hint.is_empty() {
@@ -57,7 +63,7 @@ fn overlay_rect(outer: Rect, w: u16, h: u16) -> Rect {
 
 /// The notebook's kernel isn't installed, or `:kernel`: a filter field over
 /// the ones that are (`App::on_key_kernel_pick` takes the keys).
-pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick) {
+pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick, theme: &UiTheme) {
     const ROWS: usize = 10;
     let shown = pick.shown();
     // the window of ROWS matches that keeps the selection in view
@@ -72,26 +78,26 @@ pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick) {
         }
     }));
     if shown.is_empty() {
-        lines.push(Line::styled("  no match", Style::new().fg(Color::DarkGray)));
+        lines.push(Line::styled("  no match", Style::new().fg(theme.muted)));
     }
     let title = &pick.title;
     let width = lines.iter().map(Line::width).max().unwrap_or(0).max(title.chars().count() + 2) + 6;
     let area = centered(frame.area(), width as u16, lines.len() as u16 + 2);
     let esc = if pick.switch { "Esc cancels" } else { "Esc none" };
     let hint = format!("type to filter · ↑↓ · Enter starts · {esc}");
-    let inner = modal(frame, area, title, &hint);
+    let inner = modal(frame, area, title, &hint, theme);
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// Kernel `input()`: a centered modal prompt (all keys already route to it).
-pub(super) fn draw_stdin(frame: &mut Frame, req: &crate::app::StdinReq) {
+pub(super) fn draw_stdin(frame: &mut Frame, req: &crate::app::StdinReq, theme: &UiTheme) {
     let area = frame.area();
     let width = area.width.saturating_sub(6).clamp(26, 72);
     let title = match req.prompt.trim() {
         "" => "input()",
         p => p,
     };
-    let inner = modal(frame, centered(area, width, 3), title, "Enter sends · Esc sends empty");
+    let inner = modal(frame, centered(area, width, 3), title, "Enter sends · Esc sends empty", theme);
     let shown: String =
         if req.password { "•".repeat(req.buf.chars().count()) } else { req.buf.clone() };
     // keep the tail (and the cursor) inside the box when the input outgrows it
@@ -143,7 +149,7 @@ pub(super) fn log_rows(
 /// dependencies), newest at the bottom. Long messages wrap, hanging under
 /// their first row; `w` unwraps them to scroll sideways instead. The scroll
 /// positions are clamped here.
-pub(super) fn draw_logs(frame: &mut Frame, logs: &mut crate::app::Logs) {
+pub(super) fn draw_logs(frame: &mut Frame, logs: &mut crate::app::Logs, theme: &UiTheme) {
     let area = frame.area();
     let panel = overlay_rect(
         area,
@@ -172,10 +178,10 @@ pub(super) fn draw_logs(frame: &mut Frame, logs: &mut crate::app::Logs) {
     } else {
         "j/k PgUp/PgDn g/G scroll · w unwraps · any other key closes"
     };
-    let inner = modal(frame, panel, &title, hint);
+    let inner = modal(frame, panel, &title, hint, theme);
     if lines.is_empty() {
         frame.render_widget(
-            Paragraph::new(Line::styled("(empty)", Style::new().fg(Color::DarkGray))),
+            Paragraph::new(Line::styled("(empty)", Style::new().fg(theme.muted))),
             inner,
         );
     } else {
@@ -193,6 +199,17 @@ pub struct Panel {
 }
 
 impl Rendered {
+    pub fn panel_with_theme(&self, theme: &UiTheme) -> Panel {
+        let mut p = self.panel();
+        if let Some(bg) = theme.panel_bg {
+            p.bg = bg;
+        }
+        if let Some(sel) = theme.panel_sel {
+            p.sel = sel;
+        }
+        p
+    }
+
     pub fn panel(&self) -> Panel {
         let base = self.theme.settings.background.map_or((0x2b, 0x30, 0x3b), |c| (c.r, c.g, c.b));
         let light = (base.0 as u32 * 299 + base.1 as u32 * 587 + base.2 as u32 * 114) / 1000 > 128;
@@ -474,7 +491,7 @@ pub(super) fn docs_layout(text: Text<'static>) -> Text<'static> {
 
 /// Shift+Tab docs: scrollable text (see `docs_layout`), wrapped, in a panel
 /// only as large as its content (see `overlay_rect`); `top` clamped here.
-pub(super) fn draw_pager(frame: &mut Frame, pager: &mut crate::app::Pager) {
+pub(super) fn draw_pager(frame: &mut Frame, pager: &mut crate::app::Pager, theme: &UiTheme) {
     const SCROLL_HINT: &str = "j/k PgUp/PgDn g/G scroll · any other key closes";
     let area = frame.area();
     // the widest panel, less borders + padding
@@ -494,18 +511,18 @@ pub(super) fn draw_pager(frame: &mut Frame, pager: &mut crate::app::Pager) {
     let content = lines.iter().map(Line::width).max().unwrap_or(0);
     let labels = title.chars().count().max(hint.chars().count());
     let panel = overlay_rect(area, (content.max(labels).min(max) + 4) as u16, rows as u16 + 2);
-    let inner = modal(frame, panel, &title, hint);
+    let inner = modal(frame, panel, &title, hint, theme);
     let lines: Vec<Line> = lines.into_iter().skip(pager.top).take(rows).collect();
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// `D`: debug facts about the selected cell (already on the clipboard).
-pub(super) fn draw_debug(frame: &mut Frame, text: &str) {
+pub(super) fn draw_debug(frame: &mut Frame, text: &str, theme: &UiTheme) {
     let lines: Vec<Line> = text
         .lines()
         .map(|l| match l.split_once(": ") {
             Some((k, v)) if !k.contains(' ') => Line::from(vec![
-                Span::styled(format!("{k}: "), Style::new().fg(Color::Yellow)),
+                Span::styled(format!("{k}: "), Style::new().fg(theme.mark)),
                 Span::raw(v.to_string()),
             ]),
             _ => Line::raw(l.to_string()),
@@ -513,8 +530,132 @@ pub(super) fn draw_debug(frame: &mut Frame, text: &str) {
         .collect();
     let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
     let panel = overlay_rect(frame.area(), width.max(40), lines.len() as u16 + 2);
-    let inner = modal(frame, panel, "debug · copied to clipboard", "any key closes");
+    let inner = modal(frame, panel, "debug · copied to clipboard", "any key closes", theme);
     frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// `O`: compact output action menu for the selected cell.
+pub(super) fn draw_output_menu(
+    frame: &mut Frame,
+    menu: &crate::app::OutputMenu,
+    theme: &UiTheme,
+) {
+    let toggle_label = if menu.collapsed { "Expand inline output" } else { "Collapse inline output" };
+    let items: [(&str, &str, bool); 7] = [
+        ("v", "View output fullscreen", true),
+        ("o", toggle_label, menu.out_lines > 0),
+        ("Y", "Copy output text", menu.out_lines > 0),
+        ("c", "Clear cell output", menu.out_lines > 0 || menu.has_image),
+        ("z", "Zoom image fullscreen", menu.has_image),
+        ("s", "Save output to file", menu.out_lines > 0),
+        ("i", "Save image to temp file", menu.has_image),
+    ];
+    let key_style = Style::new().fg(theme.mark).add_modifier(Modifier::BOLD);
+    let dim = Style::new().fg(theme.muted);
+    let lines: Vec<Line> = items
+        .iter()
+        .enumerate()
+        .map(|(i, (k, label, enabled))| {
+            let mut line = if *enabled {
+                Line::from(vec![
+                    Span::styled(format!(" {k}  "), key_style),
+                    Span::raw((*label).to_string()),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::styled(format!(" {k}  "), dim),
+                    Span::styled((*label).to_string(), dim),
+                ])
+            };
+            if i == menu.selected {
+                line = line.style(Style::new().add_modifier(Modifier::REVERSED));
+            }
+            line
+        })
+        .collect();
+    let title = format!("output menu · {} lines", menu.out_lines);
+    let hint = "j/k · Enter or shortcut · Esc closes";
+    let width = lines
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
+        .max(title.chars().count())
+        .max(hint.chars().count())
+        + 4;
+    let area = centered(frame.area(), width as u16, lines.len() as u16 + 2);
+    let inner = modal(frame, area, &title, hint, theme);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// `O` -> `v`: fullscreen scrollable/searchable output inspector.
+pub(super) fn draw_output_view(
+    frame: &mut Frame,
+    view: &mut crate::app::OutputView,
+    cell_idx: usize,
+    block: &super::block::CellBlock,
+    theme: &UiTheme,
+) {
+    let area = frame.area();
+    let panel = overlay_rect(
+        area,
+        area.width.saturating_sub(2).max(40),
+        area.height.saturating_sub(2).max(10),
+    );
+    let rows = panel.height.saturating_sub(2) as usize;
+    let width = panel.width.saturating_sub(4) as usize;
+    let out_raw = &block.lines[block.src_lines..];
+    let needle = view.filter.to_lowercase();
+    let mut lines: Vec<Line<'static>> = if view.wrap {
+        wrap_lines(out_raw, width.max(1) as u16).rows
+    } else {
+        out_raw.to_vec()
+    };
+    if !needle.is_empty() {
+        lines.retain(|l| {
+            let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
+            s.to_lowercase().contains(&needle)
+        });
+    }
+    let total = lines.len();
+    view.top = view.top.min(total.saturating_sub(rows));
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
+    view.x = if view.wrap { 0 } else { view.x.min(widest.saturating_sub(width)) };
+
+    let wrap_tag = if view.wrap { "wrap" } else { "nowrap" };
+    let filter_tag = match (view.typing, view.filter.is_empty()) {
+        (true, _) => format!(" · /{}▏", view.filter),
+        (false, false) => format!(" · /{}", view.filter),
+        (false, true) => String::new(),
+    };
+    let title = if total > rows {
+        format!(
+            "output · cell {} · {}–{} of {total} · {wrap_tag}{filter_tag}",
+            cell_idx + 1,
+            view.top + 1,
+            (view.top + rows).min(total)
+        )
+    } else {
+        format!("output · cell {} · {total} lines · {wrap_tag}{filter_tag}", cell_idx + 1)
+    };
+    let hint = if view.typing {
+        "Enter keeps · Esc clears"
+    } else if view.wrap {
+        "j/k PgUp/PgDn g/G scroll · / filter · w nowrap · Y copy · q closes"
+    } else {
+        "h/j/k/l scroll · / filter · w wrap · Y copy · q closes"
+    };
+    let inner = modal(frame, panel, &title, hint, theme);
+    if lines.is_empty() {
+        let empty = if view.filter.is_empty() { "(no text output)" } else { "(no matching lines)" };
+        frame.render_widget(
+            Paragraph::new(Line::styled(empty, Style::new().fg(theme.muted))),
+            inner,
+        );
+    } else {
+        let shown: Vec<Line<'static>> = lines.into_iter().skip(view.top).take(rows).collect();
+        frame.render_widget(Paragraph::new(shown).scroll((0, view.x as u16)), inner);
+    }
 }
 
 /// Help sections: (heading, [(keys, what)]). Keys are space-separated chords.
@@ -541,6 +682,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("Esc", "leave the editor (normal mode)"),
             ("Ctrl+g", "edit cell in $EDITOR"),
             ("t", "cycle code → markdown → latex"),
+            ("gl", "toggle code cell line numbers"),
             ("f F", "format cell / all code cells"),
         ],
     ),
@@ -590,12 +732,15 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Outputs",
         &[
+            ("O", "output menu (view, copy, save, clear)"),
             ("o", "hide / show output"),
             ("Y", "copy output text to the clipboard"),
             ("c C", "clear output / all outputs"),
             ("[ ]", "scroll long output"),
             ("zi", "zoom image fullscreen"),
+            ("gi", "toggle rendering images"),
             ("Z", "toggle native-size images"),
+            ("zf zl", "fullscreen cell / toggle layout"),
         ],
     ),
     (
@@ -638,12 +783,12 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
 /// Width of the key column: the longest chord list.
 const HELP_KEY_W: usize = 17;
 
-fn help_section(title: &str, rows: &[(&str, &str)]) -> Vec<Line<'static>> {
-    let key = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
-    let sep = Style::new().fg(Color::DarkGray);
+fn help_section(title: &str, rows: &[(&str, &str)], theme: &UiTheme) -> Vec<Line<'static>> {
+    let key = Style::new().fg(theme.mark).add_modifier(Modifier::BOLD);
+    let sep = Style::new().fg(theme.muted);
     let mut lines = vec![Line::styled(
         title.to_string(),
-        Style::new().fg(Color::Magenta).add_modifier(Modifier::BOLD),
+        Style::new().fg(theme.markdown).add_modifier(Modifier::BOLD),
     )];
     for (keys, what) in rows {
         // chords in the key color, the gaps between them dimmed
@@ -679,11 +824,11 @@ fn help_split(sections: &[Vec<Line>]) -> usize {
 /// `?`: the key reference. Two columns where they fit, one once the filter
 /// leaves no more than a column's worth; scrolls when the screen is short.
 /// The panel keeps the size of the unfiltered help.
-pub(super) fn draw_help(frame: &mut Frame, help: &mut crate::app::Help) {
+pub(super) fn draw_help(frame: &mut Frame, help: &mut crate::app::Help, theme: &UiTheme) {
     let area = frame.area();
     let rows = area.height.saturating_sub(2) as usize;
     let needle = help.filter.to_lowercase();
-    let all: Vec<Vec<Line>> = HELP.iter().map(|(t, r)| help_section(t, r)).collect();
+    let all: Vec<Vec<Line>> = HELP.iter().map(|(t, r)| help_section(t, r, theme)).collect();
     // sections keep their heading, entries that don't match go
     let mut sections: Vec<Vec<Line>> = HELP
         .iter()
@@ -691,12 +836,11 @@ pub(super) fn draw_help(frame: &mut Frame, help: &mut crate::app::Help) {
             let hit = |s: &str| s.to_lowercase().contains(&needle);
             let entries: Vec<_> =
                 entries.iter().copied().filter(|(k, w)| hit(k) || hit(w)).collect();
-            (!entries.is_empty()).then(|| help_section(title, &entries))
+            (!entries.is_empty()).then(|| help_section(title, &entries, theme))
         })
         .collect();
     if sections.is_empty() {
-        sections
-            .push(vec![Line::styled("no match", Style::new().fg(Color::DarkGray)), Line::raw("")]);
+        sections.push(vec![Line::styled("no match", Style::new().fg(theme.muted)), Line::raw("")]);
     }
     let col_w = all.iter().flatten().map(Line::width).max().unwrap_or(0) as u16;
     // height of the columns when `s` is split at `at` (less the trailing blank)
@@ -728,7 +872,7 @@ pub(super) fn draw_help(frame: &mut Frame, help: &mut crate::app::Help) {
     // the frame's own labels must fit too
     let labels = Line::raw(title.as_str()).width().max(hint.chars().count()) as u16 + 2;
     let panel = overlay_rect(area, full_w.max(labels) + 4, full_h.min(rows) as u16 + 2);
-    let inner = modal(frame, panel, &title, hint);
+    let inner = modal(frame, panel, &title, hint, theme);
     let body = centered(inner, full_w, full_h as u16);
     let (left, right) = sections.split_at(split);
     let shown = |col: &[Vec<Line<'static>>]| -> Vec<Line<'static>> {

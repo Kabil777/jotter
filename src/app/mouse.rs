@@ -23,7 +23,16 @@ impl App {
                 }
                 return;
             }
-            Some(Overlay::Debug(_) | Overlay::Zoom(_)) => return,
+            Some(Overlay::OutputView(view)) => {
+                view.top = view.top.saturating_add_signed(wheel);
+                match mouse.kind {
+                    MouseEventKind::ScrollLeft => view.x = view.x.saturating_sub(LOG_HSTEP),
+                    MouseEventKind::ScrollRight => view.x += LOG_HSTEP,
+                    _ => {}
+                }
+                return;
+            }
+            Some(Overlay::Debug(_) | Overlay::Zoom(_) | Overlay::OutputMenu(_)) => return,
             None if self.confirm.is_some() => return,
             None => {}
         }
@@ -124,7 +133,14 @@ impl App {
                 if is_md && !double && self.editor.is_none() {
                     return;
                 }
-                let col = col0 + (x - body.x).saturating_sub(crate::ui::GUTTER) as usize;
+                let is_code = self.notebook.cells.get(cell).is_some_and(|c| c.cell_type == "code");
+                let ln_w = if is_code {
+                    crate::ui::line_number_width(self.show_line_numbers, &self.notebook)
+                } else {
+                    0
+                };
+                let left = crate::ui::chrome_left(self.cell_style, crate::config::get().ui.cell_padding) + ln_w;
+                let col = col0 + (x - body.x).saturating_sub(left) as usize;
                 match &mut self.editor {
                     Some(editor) => editor.click(row, col, double),
                     None => {

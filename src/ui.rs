@@ -25,14 +25,17 @@ mod markdown;
 mod overlays;
 #[cfg(test)]
 mod tests;
+mod theme;
+
+pub use theme::UiTheme;
 
 use block::{Wrapped, wrap_lines};
 pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit, tmux_wrap};
 pub use cache::{Rendered, is_latex_raw, notebook_language};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
-    centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_pager,
-    draw_signature, draw_stdin,
+    centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_output_menu,
+    draw_output_view, draw_pager, draw_signature, draw_stdin,
 };
 
 const OUTPUT_STYLE: Style = Style::new().fg(Color::Gray);
@@ -66,17 +69,207 @@ pub fn set_max_output_rows(rows: Option<usize>) -> usize {
 /// Columns of the left gutter bar on source rows (`▌ `).
 pub const GUTTER: u16 = 2;
 
-/// Cell-type accent: code cyan, markdown magenta, raw yellow.
-fn type_color(cell: &Cell) -> Color {
-    match cell.cell_type.as_str() {
-        "code" => Color::Cyan,
-        "markdown" => Color::Magenta,
-        _ => Color::Yellow,
+/// Left chrome columns before cell source text (`▌ ` in gutter mode,
+/// `│ ` + padding in bordered card mode).
+pub fn chrome_left(style: crate::config::CellStyle, pad: u16) -> u16 {
+    match style {
+        crate::config::CellStyle::Gutter => GUTTER,
+        crate::config::CellStyle::Bordered => 1 + pad,
     }
 }
 
-/// Colour of a `V` selection: no cell type uses blue.
-const VISUAL_COLOR: Color = Color::Blue;
+/// Width of the 1-based line-number prefix on code cells (`" 12   "`), or 0.
+pub fn line_number_width(show: bool, nb: &crate::notebook::Notebook) -> u16 {
+    if !show {
+        return 0;
+    }
+    let max_lines = nb
+        .cells
+        .iter()
+        .filter(|c| c.cell_type == "code")
+        .map(|c| c.source.lines().count().max(1))
+        .max()
+        .unwrap_or(1);
+    (max_lines.to_string().len() + 4) as u16
+}
+
+fn prepend_line_number(
+    row: &mut Line<'static>,
+    o: block::RowOrigin,
+    ln_w: usize,
+    theme: &UiTheme,
+) {
+    if ln_w == 0 {
+        return;
+    }
+    let span = if o.col == 0 {
+        Span::styled(
+            format!("{:>w$}   ", o.line + 1, w = ln_w - 3),
+            Style::new().fg(theme.muted),
+        )
+    } else {
+        Span::raw(" ".repeat(ln_w))
+    };
+    row.spans.insert(0, span);
+}
+
+/// Horizontal chrome columns removed from `body.width` for source lines.
+pub fn source_chrome_w(style: crate::config::CellStyle, pad: u16) -> u16 {
+    match style {
+        crate::config::CellStyle::Gutter => GUTTER,
+        crate::config::CellStyle::Bordered => 2 * (1 + pad),
+    }
+}
+
+/// Horizontal chrome columns removed from `body.width` for output lines.
+pub fn output_chrome_w(style: crate::config::CellStyle, pad: u16) -> u16 {
+    match style {
+        crate::config::CellStyle::Gutter => 0,
+        crate::config::CellStyle::Bordered => 2 * (1 + pad),
+    }
+}
+
+fn border_chars(
+    b: crate::config::BorderStyle,
+) -> (char, char, char, char, char, char, char, char) {
+    use crate::config::BorderStyle;
+    match b {
+        BorderStyle::Rounded => ('╭', '╮', '╰', '╯', '─', '│', '├', '┤'),
+        BorderStyle::Plain => ('┌', '┐', '└', '┘', '─', '│', '├', '┤'),
+        BorderStyle::Double => ('╔', '╗', '╚', '╝', '═', '║', '╠', '╣'),
+        BorderStyle::Thick => ('┏', '┓', '┗', '┛', '━', '┃', '┣', '┫'),
+    }
+}
+
+fn card_border_style(_cell: &Cell, pick: Pick, theme: &UiTheme) -> Style {
+    let color = match pick {
+        Pick::Visual => theme.border_visual,
+        Pick::Selected => theme.border_active,
+        Pick::Off => theme.border,
+    };
+    let s = Style::new().fg(color);
+    if pick != Pick::Off { s.add_modifier(Modifier::BOLD) } else { s }
+}
+
+fn cell_label(cell: &Cell, run: Option<bool>) -> String {
+    match cell.cell_type.as_str() {
+        "code" => match run {
+            Some(true) => "In [*]".to_string(),
+            Some(false) => "In [·]".to_string(),
+            None => match cell.execution_count() {
+                Some(n) => format!("In [{n}]"),
+                None => "In [ ]".to_string(),
+            },
+        },
+        "raw" if is_latex_raw(cell) => "latex".to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn card_top_line(
+    cell: &Cell,
+    pick: Pick,
+    run: Option<bool>,
+    editing: bool,
+    elapsed: Option<std::time::Duration>,
+    marks: String,
+    width: u16,
+    border_type: crate::config::BorderStyle,
+    theme: &UiTheme,
+) -> Line<'static> {
+    let (tl, tr, _, _, h, _, _, _) = border_chars(border_type);
+    let bstyle = card_border_style(cell, pick, theme);
+    let accent = pick.color(cell, theme);
+    let mut label_style = Style::new().fg(accent).add_modifier(Modifier::BOLD);
+    if pick != Pick::Off {
+        label_style = label_style.add_modifier(Modifier::REVERSED);
+    }
+    let label = cell_label(cell, run);
+    let mut spans = vec![
+        Span::styled(format!("{tl}{h} "), bstyle),
+        Span::styled(format!(" {label} "), label_style),
+    ];
+    if editing {
+        spans.push(Span::styled(" ✎", Style::new().fg(accent)));
+    }
+    if !marks.is_empty() {
+        spans.push(Span::styled(
+            format!(" {marks}"),
+            Style::new().fg(theme.mark).add_modifier(Modifier::BOLD),
+        ));
+    }
+    if run.is_none()
+        && crate::config::get().ui.show_execution_time
+        && let Some(d) = elapsed
+    {
+        spans.push(Span::styled(format!(" · {}", fmt_duration(d)), Style::new().fg(theme.muted)));
+    }
+    let used: usize = spans.iter().map(Span::width).sum();
+    let fill = (width as usize).saturating_sub(used + 2);
+    spans.push(Span::styled(format!(" {}{tr}", h.to_string().repeat(fill)), bstyle));
+    Line::from(spans)
+}
+
+fn card_divider_line(
+    width: u16,
+    border_type: crate::config::BorderStyle,
+    bstyle: Style,
+    muted: Style,
+) -> Line<'static> {
+    let (_, _, _, _, h, _, lj, rj) = border_chars(border_type);
+    let label = " output ";
+    let used = 2 + label.len() + 1;
+    let fill = (width as usize).saturating_sub(used);
+    Line::from(vec![
+        Span::styled(format!("{lj}{h}"), bstyle),
+        Span::styled(label, muted),
+        Span::styled(format!("{}{rj}", h.to_string().repeat(fill)), bstyle),
+    ])
+}
+
+fn card_bottom_line(
+    width: u16,
+    border_type: crate::config::BorderStyle,
+    bstyle: Style,
+) -> Line<'static> {
+    let (_, _, bl, br, h, _, _, _) = border_chars(border_type);
+    let fill = (width as usize).saturating_sub(2);
+    Line::styled(format!("{bl}{}{br}", h.to_string().repeat(fill)), bstyle)
+}
+
+fn wrap_card_row(
+    mut line: Line<'static>,
+    inner_w: usize,
+    pad: usize,
+    v: char,
+    bstyle: Style,
+) -> Line<'static> {
+    let used = if line.spans.is_empty() { 0 } else { line.width() };
+    let right_pad = inner_w.saturating_sub(used) + pad;
+    let mut left = String::with_capacity(1 + pad);
+    left.push(v);
+    for _ in 0..pad {
+        left.push(' ');
+    }
+    let mut right = String::with_capacity(right_pad + 1);
+    for _ in 0..right_pad {
+        right.push(' ');
+    }
+    right.push(v);
+    line.spans.insert(0, Span::styled(left, bstyle));
+    line.spans.push(Span::styled(right, bstyle));
+    line
+}
+
+/// Cell-type accent: code, markdown, raw.
+fn type_color(cell: &Cell, theme: &UiTheme) -> Color {
+    match cell.cell_type.as_str() {
+        "code" => theme.code,
+        "markdown" => theme.markdown,
+        _ => theme.raw,
+    }
+}
 
 /// Whether a cell is highlighted: not, as the selected cell, or as part of
 /// a `V` selection (in the selection colour).
@@ -88,15 +281,15 @@ enum Pick {
 }
 
 impl Pick {
-    fn color(self, cell: &Cell) -> Color {
-        if self == Pick::Visual { VISUAL_COLOR } else { type_color(cell) }
+    fn color(self, cell: &Cell, theme: &UiTheme) -> Color {
+        if self == Pick::Visual { theme.border_visual } else { type_color(cell, theme) }
     }
 }
 
 /// The gutter bar: bright on picked cells, dimmed elsewhere. Every modifier
 /// a markdown heading line carries is masked off.
-fn gutter_span(cell: &Cell, pick: Pick) -> Span<'static> {
-    let style = Style::new().fg(pick.color(cell)).remove_modifier(Modifier::all());
+fn gutter_span(cell: &Cell, pick: Pick, theme: &UiTheme) -> Span<'static> {
+    let style = Style::new().fg(pick.color(cell, theme)).remove_modifier(Modifier::all());
     let style = if pick != Pick::Off {
         style.add_modifier(Modifier::BOLD)
     } else {
@@ -116,6 +309,7 @@ fn header_line(
     elapsed: Option<std::time::Duration>,
     marks: String,
     width: u16,
+    theme: &UiTheme,
 ) -> Line<'static> {
     let label = match cell.cell_type.as_str() {
         "code" => match run {
@@ -129,26 +323,29 @@ fn header_line(
         "raw" if is_latex_raw(cell) => "latex".to_string(),
         other => other.to_string(),
     };
-    let color = pick.color(cell);
+    let color = pick.color(cell, theme);
     let mut label_style = Style::new().fg(color).add_modifier(Modifier::BOLD);
     if pick != Pick::Off {
         label_style = label_style.add_modifier(Modifier::REVERSED);
     }
-    let rule =
-        if pick != Pick::Off { Style::new().fg(color) } else { Style::new().fg(Color::DarkGray) };
-    let mut spans = vec![gutter_span(cell, pick), Span::styled(format!(" {label} "), label_style)];
+    let rule = if pick != Pick::Off { Style::new().fg(color) } else { Style::new().fg(theme.border) };
+    let mut spans = vec![
+        gutter_span(cell, pick, theme),
+        Span::styled(format!(" {label} "), label_style),
+    ];
     if editing {
         spans.push(Span::styled(" ✎", Style::new().fg(color)));
     }
     if !marks.is_empty() {
-        spans.push(Span::styled(format!(" {marks}"), MARK_STYLE));
+        spans.push(Span::styled(format!(" {marks}"), Style::new().fg(theme.mark).add_modifier(Modifier::BOLD)));
     }
     if run.is_none()
+        && crate::config::get().ui.show_execution_time
         && let Some(d) = elapsed
     {
         spans.push(Span::styled(
             format!(" · {}", fmt_duration(d)),
-            Style::new().fg(Color::DarkGray),
+            Style::new().fg(theme.muted),
         ));
     }
     let used: usize = spans.iter().map(Span::width).sum();
@@ -188,6 +385,12 @@ impl CellView {
 struct FrameLayout {
     body: Rect,
     status: Rect,
+    /// Split-pane fullscreen areas `(source, output)` when active.
+    split: Option<(Rect, Rect)>,
+    /// Source scroll offset in split-pane fullscreen.
+    split_src_scroll: usize,
+    /// Line-number prefix width for code cells (`0` when disabled).
+    ln_w: u16,
     /// The marks sidebar, when there are marks and room for it.
     side: Option<Rect>,
     marks: Vec<(usize, char)>,
@@ -221,11 +424,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         log::info!(target: "status", "{m}");
         app.logged_status = Some(m.clone());
     }
+    let theme = UiTheme::resolve(app.ui_theme, &crate::config::get().ui.colors);
     let lay = layout(app, frame.area());
-    app.view.hit = paint_cells(frame, app, &lay);
+    app.view.hit = paint_cells(frame, app, &lay, &theme);
     let cursor_at = paint_cursor(frame, app, &lay);
-    paint_status(frame, app, lay.status);
-    paint_overlays(frame, app, &lay, cursor_at);
+    if lay.status.height > 0 {
+        paint_status(frame, app, lay.status, &theme);
+    }
+    paint_overlays(frame, app, &lay, cursor_at, &theme);
 }
 
 /// Everything that decides positions: the areas, the editing cell's live
@@ -233,17 +439,68 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// screen. Renders the cells near the screen, since only that settles their
 /// heights. All of a frame's changes to the view state happen here.
 fn layout(app: &mut App, area: Rect) -> FrameLayout {
-    let [body, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    let status_h = match app.status_bar {
+        crate::config::StatusBarMode::Hidden
+            if app.prompt.is_none() && app.confirm.is_none() && app.message.is_none() =>
+        {
+            0
+        }
+        _ => 1,
+    };
+    let [body, status] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(status_h)]).areas(area);
     // marks sidebar on the right, when there are marks and room for it
     let marks = mark_entries(app);
-    let (body, side) = if !marks.is_empty() && body.width >= 80 {
+    let (mut body, side) = if crate::config::get().ui.show_marks_sidebar
+        && !marks.is_empty()
+        && !app.fullscreen
+        && body.width >= 80
+    {
         let [b, s] =
             Layout::horizontal([Constraint::Min(0), Constraint::Length(MARKS_W)]).areas(body);
         (b, Some(s))
     } else {
         (body, None)
     };
-    app.rendered.relayout(body.width, &app.notebook);
+    let zen = crate::config::get().ui.zen_margins;
+    if !app.fullscreen && zen > 0 && body.width > zen * 2 + 20 {
+        body.x += zen;
+        body.width -= zen * 2;
+    }
+    let pad = crate::config::get().ui.cell_padding;
+    let split = if app.fullscreen
+        && app.fullscreen_layout == crate::config::FullscreenLayout::Split
+        && body.width >= 60
+    {
+        let [l, r] =
+            Layout::horizontal([Constraint::Percentage(80), Constraint::Percentage(20)])
+                .areas(body);
+        Some((l, r))
+    } else {
+        None
+    };
+    let ln_w = line_number_width(app.show_line_numbers, &app.notebook);
+    let layout_w = split.map_or(body.width, |(l, _)| l.width);
+    let src_chrome = if split.is_some() {
+        2 * (1 + pad) + ln_w
+    } else {
+        source_chrome_w(app.cell_style, pad) + ln_w
+    };
+    let out_chrome = if split.is_some() {
+        2 * (1 + pad)
+    } else {
+        output_chrome_w(app.cell_style, pad)
+    };
+    app.rendered.set_render_images(app.render_images);
+    app.rendered.set_viewport_height(body.height);
+    app.rendered.set_chrome(src_chrome, out_chrome);
+    if app.fullscreen {
+        if let Some(cell) = app.notebook.cells.get(app.selected) {
+            app.rendered.relayout_one(app.selected, layout_w, cell);
+        }
+    } else {
+        app.rendered.relayout(layout_w, &app.notebook);
+    }
 
     // The editing cell renders live from the editor buffer: highlighted and
     // wrapped once per frame (one cell; cached blocks rewrap only on resize).
@@ -252,17 +509,34 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     let editor_src = app.editor.as_ref().map(|e| e.source()).unwrap_or_default();
     let editor_wrap = match (&app.editor, app.notebook.cells.get(app.selected)) {
         (Some(ed), Some(cell)) => {
-            let mut logical = app.rendered.highlight(&editor_src, app.rendered.cell_lang(cell));
-            logical.resize(ed.line_count().max(1), Line::raw(""));
-            // visual-mode selection (nvim backend) overlays the highlighting
-            if let Some((kind, anchor, cursor)) = ed.visual() {
-                for (row, l) in logical.iter_mut().enumerate() {
-                    if let Some((from, to)) = sel_range(kind, anchor, cursor, row, line_chars(l)) {
-                        overlay_reversed(l, from, to);
+            let lang = app.rendered.cell_lang(cell).to_string();
+            let line_count = ed.line_count().max(1);
+            let visual = ed.visual();
+            let wrap_w = layout_w.saturating_sub(src_chrome).max(1);
+            let hit = app.rendered.editor_cache.as_ref().is_some_and(
+                |(s, l, lc, v, w, _)| {
+                    *s == editor_src && *l == lang && *lc == line_count && *v == visual && *w == wrap_w
+                },
+            );
+            if !hit {
+                let mut logical = app.rendered.highlight(&editor_src, &lang);
+                logical.resize(line_count, Line::raw(""));
+                if let Some((kind, anchor, cursor)) = visual {
+                    for (row, l) in logical.iter_mut().enumerate() {
+                        if let Some((from, to)) = sel_range(kind, anchor, cursor, row, line_chars(l))
+                        {
+                            overlay_reversed(l, from, to);
+                        }
                     }
                 }
+                let wrapped = wrap_lines(&logical, wrap_w);
+                app.rendered.editor_cache =
+                    Some((editor_src.clone(), lang, line_count, visual, wrap_w, wrapped));
             }
-            wrap_lines(&logical, body.width.saturating_sub(GUTTER).max(1))
+            // Take ownership for this frame? No, clone lines/origin or swap:
+            // Actually, swap out of cache if we want 0-copy, or clone small Vec.
+            // Cloning a single cell's Wrapped is fast, and avoids re-highlighting!
+            app.rendered.editor_cache.as_ref().unwrap().5.clone()
         }
         _ => Wrapped::default(),
     };
@@ -281,9 +555,18 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         Some((row, x))
     });
 
+    let split_src_scroll = if let (Some((left, _)), Some((row, _))) = (split, editor_cursor) {
+        let h = left.height.saturating_sub(2) as usize;
+        if h > 0 && row >= h { row + 1 - h } else { 0 }
+    } else {
+        0
+    };
     let mut lay = FrameLayout {
         body,
         status,
+        split,
+        split_src_scroll,
+        ln_w,
         side,
         marks,
         starts: Vec::new(),
@@ -302,9 +585,25 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     // cell, so this ends.
     let n = app.notebook.cells.len();
     let align = app.view.align.take();
-    loop {
-        // prompt + body + separator
-        lay.heights = (0..n).map(|i| 1 + lay.view(&app.rendered, i).body() + 1).collect();
+    let bordered = app.cell_style == crate::config::CellStyle::Bordered;
+    let code_vpad = if bordered { crate::config::get().ui.cell_vpadding as usize } else { 0 };
+    let gap = crate::config::get().ui.cell_gap as usize;
+    for _ in 0..=n.max(1) + 2 {
+        lay.heights = (0..n)
+            .map(|i| {
+                if app.fullscreen && i != app.selected {
+                    return 0;
+                }
+                let v = lay.view(&app.rendered, i);
+                if bordered {
+                    let vpad = if app.notebook.cells[i].cell_type == "code" { code_vpad } else { 0 };
+                    let has_out = (v.win_rows > 0 || v.footer) as usize;
+                    1 + 2 * vpad + v.src + has_out + v.win_rows + v.footer as usize + 1 + gap
+                } else {
+                    1 + v.body() + 1
+                }
+            })
+            .collect();
         // Scroll anchoring: a cell wholly above the view that changed height
         // since it was last laid out (estimate corrected, output grew) moves
         // the view with it, so the content on screen stays put.
@@ -331,7 +630,10 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         if app.view.manual_scroll || lay.starts.is_empty() {
             app.view.scroll = app.view.scroll.min(lay.total.saturating_sub(1));
         } else if let Some((row, _)) = lay.editor_cursor {
-            let cur = lay.starts[app.selected] + 1 + row;
+            let is_code =
+                app.notebook.cells.get(app.selected).is_some_and(|c| c.cell_type == "code");
+            let vpad = if bordered && is_code { code_vpad } else { 0 };
+            let cur = lay.starts[app.selected] + 1 + vpad + row;
             if cur >= app.view.scroll + height {
                 app.view.scroll = cur + 1 - height;
             }
@@ -358,10 +660,14 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
             }
         }
 
-        // render the screen plus one screen of margin on each side
-        let (lo, hi) = (app.view.scroll.saturating_sub(height), app.view.scroll + 2 * height);
+        // render only cells actually visible on screen so scrolling never
+        // decodes/resizes off-screen images ahead of time
+        let (lo, hi) = (app.view.scroll, app.view.scroll + height);
         let mut any = false;
         for i in 0..n {
+            if app.fullscreen && i != app.selected {
+                continue;
+            }
             if lay.starts[i] < hi && lay.starts[i] + lay.heights[i] > lo {
                 any |= app.rendered.ensure(i, &app.notebook.cells[i]);
                 app.rendered.blocks[i].seen = app.rendered.frame;
@@ -374,7 +680,10 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     // over the memory budget: drop the least recently seen content (keep the
     // row counts), never the render window
     let (lo, hi) = (app.view.scroll.saturating_sub(height), app.view.scroll + 2 * height);
-    app.rendered.evict(|i| lay.starts[i] < hi && lay.starts[i] + lay.heights[i] > lo);
+    app.rendered.evict(|i| {
+        (app.fullscreen && i == app.selected)
+            || (lay.starts[i] < hi && lay.starts[i] + lay.heights[i] > lo)
+    });
     app.rendered.frame += 1;
     app.view.content_lines = lay.total;
     app.view.body = body;
@@ -383,7 +692,18 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
 
 /// The visible rows and their images; returns what each row belongs to
 /// (mouse hits).
-fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::app::Hit> {
+fn paint_cells(
+    frame: &mut Frame,
+    app: &App,
+    lay: &FrameLayout,
+    theme: &UiTheme,
+) -> Vec<crate::app::Hit> {
+    if let Some((left, right)) = lay.split {
+        return paint_split_cell(frame, app, lay, left, right, theme);
+    }
+    if app.fullscreen {
+        return paint_fullscreen_stacked(frame, app, lay, theme);
+    }
     use crate::app::{Hit, HitKind};
     let body = lay.body;
     let height = body.height as usize;
@@ -401,6 +721,12 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
         Ok(i) => i,
         Err(i) => i.saturating_sub(1),
     };
+    let bordered = app.cell_style == crate::config::CellStyle::Bordered;
+    let code_vpad = if bordered { crate::config::get().ui.cell_vpadding as usize } else { 0 };
+    let pad = crate::config::get().ui.cell_padding as usize;
+    let inner_w = (body.width as usize).saturating_sub(2 * (1 + pad));
+    let ln_w = lay.ln_w as usize;
+    let (_, _, _, _, _, vbar, _, _) = border_chars(app.border_type);
     for a in app.view.scroll..end {
         while ci + 1 < lay.starts.len() && a >= lay.starts[ci + 1] {
             ci += 1;
@@ -410,12 +736,105 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
         let editing = lay.editing == Some(ci);
         let v = lay.view(&app.rendered, ci);
         let local = a - lay.starts[ci];
-        let (line, kind) = if local == 0 {
-            let run = app
-                .exec
-                .running
-                .iter()
-                .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+        let run = app
+            .exec
+            .running
+            .iter()
+            .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+        let marks_str: String =
+            lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
+        let (line, kind) = if bordered {
+            let bstyle = card_border_style(cell, pick(ci), theme);
+            let vpad = if cell.cell_type == "code" { code_vpad } else { 0 };
+            let src_start = 1 + vpad;
+            let src_end = src_start + v.src;
+            let has_out = v.win_rows > 0 || v.footer;
+            let div_row = src_end + vpad;
+            let out_start = div_row + has_out as usize;
+            let foot_row = out_start + v.win_rows;
+            let bot_row = foot_row + v.footer as usize;
+            if local == 0 {
+                (
+                    card_top_line(
+                        cell,
+                        pick(ci),
+                        run,
+                        editing,
+                        block.elapsed,
+                        marks_str,
+                        body.width,
+                        app.border_type,
+                        theme,
+                    ),
+                    HitKind::Other,
+                )
+            } else if local < src_start || (local >= src_end && local < div_row) {
+                (wrap_card_row(Line::raw(""), inner_w, pad, vbar, bstyle), HitKind::Other)
+            } else if local < src_end {
+                let b = local - src_start;
+                let wrap = if editing { &lay.editor_wrap } else { &block.wrap };
+                let o = wrap.origin[b];
+                let kind = if editing || (cell.cell_type != "markdown" && !is_latex_raw(cell)) {
+                    HitKind::Source { line: o.line, col: o.col }
+                } else if let Some(&s) = block.src_map.get(o.line) {
+                    HitKind::Source { line: s, col: 0 }
+                } else {
+                    HitKind::Other
+                };
+                let mut row = wrap.rows[b].clone();
+                if cell.cell_type == "code" {
+                    prepend_line_number(&mut row, o, ln_w, theme);
+                }
+                (wrap_card_row(row, inner_w, pad, vbar, bstyle), kind)
+            } else if has_out && local == div_row {
+                (
+                    card_divider_line(
+                        body.width,
+                        app.border_type,
+                        bstyle,
+                        Style::new().fg(theme.muted),
+                    ),
+                    HitKind::Output,
+                )
+            } else if local < foot_row {
+                let out_row = v.win_start + (local - out_start);
+                let out_line = block
+                    .wrap
+                    .rows
+                    .get(block.src_rows() + out_row)
+                    .cloned()
+                    .unwrap_or_default();
+                (
+                    wrap_card_row(out_line, inner_w, pad, vbar, bstyle),
+                    HitKind::Output,
+                )
+            } else if v.footer && local == foot_row {
+                let label = if block.collapsed {
+                    format!("··· {} output lines hidden (o) ···", v.out_len)
+                } else {
+                    format!(
+                        "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
+                        v.win_start + 1,
+                        v.win_start + v.win_rows,
+                        v.out_len
+                    )
+                };
+                (
+                    wrap_card_row(
+                        Line::styled(label, Style::new().fg(theme.muted)),
+                        inner_w,
+                        pad,
+                        vbar,
+                        bstyle,
+                    ),
+                    HitKind::Output,
+                )
+            } else if local == bot_row {
+                (card_bottom_line(body.width, app.border_type, bstyle), HitKind::Other)
+            } else {
+                (Line::raw(""), HitKind::Other)
+            }
+        } else if local == 0 {
             (
                 header_line(
                     cell,
@@ -423,8 +842,9 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
                     run,
                     editing,
                     block.elapsed,
-                    lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect(),
+                    marks_str,
                     body.width,
+                    theme,
                 ),
                 HitKind::Other,
             )
@@ -441,11 +861,20 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
                 HitKind::Other // latex raw: no per-row mapping
             };
             let mut row = wrap.rows[b].clone();
-            row.spans.insert(0, gutter_span(cell, pick(ci)));
+            if cell.cell_type == "code" {
+                prepend_line_number(&mut row, o, ln_w, theme);
+            }
+            row.spans.insert(0, gutter_span(cell, pick(ci), theme));
             (row, kind)
         } else if local <= v.src + v.win_rows {
             let out_row = v.win_start + (local - 1 - v.src);
-            (block.wrap.rows[block.src_rows() + out_row].clone(), HitKind::Output)
+            let out_line = block
+                .wrap
+                .rows
+                .get(block.src_rows() + out_row)
+                .cloned()
+                .unwrap_or_default();
+            (out_line, HitKind::Output)
         } else if v.footer && local == 1 + v.src + v.win_rows {
             let label = if block.collapsed {
                 format!("··· {} output lines hidden (o) ···", v.out_len)
@@ -457,7 +886,7 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
                     v.out_len
                 )
             };
-            (Line::styled(label, Style::new().fg(Color::DarkGray)), HitKind::Output)
+            (Line::styled(label, Style::new().fg(theme.muted)), HitKind::Output)
         } else {
             (Line::raw(""), HitKind::Other) // separator
         };
@@ -470,10 +899,21 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
     // clips rows outside the area it is given: the image was transmitted once,
     // only row-offset placeholders move on scroll. Skipped while the zoom
     // overlay owns the screen.
+    let left = chrome_left(app.cell_style, crate::config::get().ui.cell_padding);
+    let out_left = if bordered { left } else { 0 };
     let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
-    for (i, block) in app.rendered.blocks.iter().enumerate().filter(|_| !zoomed) {
+    for (i, block) in app
+        .rendered
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !zoomed && (!app.fullscreen || *i == app.selected))
+    {
         let editing = lay.editing == Some(i);
         let v = lay.view(&app.rendered, i);
+        let is_code = app.notebook.cells[i].cell_type == "code";
+        let vpad = if bordered && is_code { code_vpad } else { 0 };
+        let src_ln = if is_code { lay.ln_w } else { 0 };
         for img in &block.images {
             let in_src = img.line < block.src_lines;
             // editing replaces the source region: markdown-math images hide
@@ -486,18 +926,20 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
             }
             let (area, pos) = if in_src {
                 // source images: straight mapping, clipped by the viewport
-                let rel = lay.starts[i] as isize + 1 + row as isize - app.view.scroll as isize;
+                let rel = lay.starts[i] as isize + 1 + vpad as isize + row as isize
+                    - app.view.scroll as isize;
                 if rel + (img.rows as isize) <= 0 || rel >= body.height as isize {
                     continue;
                 }
-                (body, SignedPosition { x: (x as u16 + GUTTER) as i16, y: rel as i16 })
+                (body, SignedPosition { x: (x as u16 + left + src_ln) as i16, y: rel as i16 })
             } else {
                 // output images: clipped by the output window, then the viewport
                 let ol = row - block.src_rows();
                 if ol + img.rows as usize <= v.win_start || ol >= v.win_start + v.win_rows {
                     continue;
                 }
-                let wtop = lay.starts[i] as isize + 1 + v.src as isize - app.view.scroll as isize;
+                let out_offset = 1 + 2 * vpad + v.src + bordered as usize;
+                let wtop = lay.starts[i] as isize + out_offset as isize - app.view.scroll as isize;
                 let y0 = wtop.max(0);
                 let y1 = (wtop + v.win_rows as isize).min(body.height as isize);
                 if y1 <= y0 {
@@ -510,7 +952,7 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
                     height: (y1 - y0) as u16,
                 };
                 let img_rel = wtop + ol as isize - v.win_start as isize;
-                (area, SignedPosition { x: x as i16, y: (img_rel - y0) as i16 })
+                (area, SignedPosition { x: (x as u16 + out_left) as i16, y: (img_rel - y0) as i16 })
             };
             if let Some(proto) = &img.proto {
                 frame.render_widget(SlicedImage::new(proto, pos), area);
@@ -520,15 +962,358 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
     hit
 }
 
+/// Render the selected cell in fit-width stacked fullscreen:
+/// top 80% for source (scrollable to keep cursor visible), bottom fixed 20%
+/// for output with scrolling.
+fn paint_fullscreen_stacked(
+    frame: &mut Frame,
+    app: &App,
+    lay: &FrameLayout,
+    theme: &UiTheme,
+) -> Vec<crate::app::Hit> {
+    use crate::app::{Hit, HitKind};
+    let body = lay.body;
+    let ci = app.selected;
+    let Some(cell) = app.notebook.cells.get(ci) else { return Vec::new() };
+    let block = &app.rendered.blocks[ci];
+    let editing = lay.editing == Some(ci);
+    let pad = crate::config::get().ui.cell_padding as usize;
+    let (_, _, _, _, _, vbar, _, _) = border_chars(app.border_type);
+    let bstyle = card_border_style(cell, Pick::Selected, theme);
+    let run = app
+        .exec
+        .running
+        .iter()
+        .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+    let marks_str: String =
+        lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
+
+    let out_h = ((body.height as usize * 20) / 100).max(3).min(body.height.saturating_sub(3) as usize) as u16;
+    let [src_area, out_area] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(out_h)]).areas(body);
+
+    // Top 80%: source pane
+    let s_inner_w = (src_area.width as usize).saturating_sub(2 * (1 + pad));
+    let s_rows = src_area.height.saturating_sub(2) as usize;
+    let src_wrap = if editing { &lay.editor_wrap } else { &block.wrap };
+    let src_len = if editing { lay.editor_wrap.rows.len() } else { block.src_rows() };
+    let src_scroll = if let Some((row, _)) = lay.editor_cursor {
+        if s_rows > 0 && row >= s_rows { row + 1 - s_rows } else { 0 }
+    } else {
+        app.view.scroll.min(src_len.saturating_sub(s_rows))
+    };
+    let mut s_lines = Vec::with_capacity(src_area.height as usize);
+    s_lines.push(card_top_line(
+        cell,
+        Pick::Selected,
+        run,
+        editing,
+        block.elapsed,
+        marks_str,
+        src_area.width,
+        app.border_type,
+        theme,
+    ));
+    let mut hit = Vec::new();
+    for r in 0..s_rows {
+        let idx = src_scroll + r;
+        if idx < src_len {
+            let o = src_wrap.origin[idx];
+            let kind = if editing || (cell.cell_type != "markdown" && !is_latex_raw(cell)) {
+                HitKind::Source { line: o.line, col: o.col }
+            } else if let Some(&s) = block.src_map.get(o.line) {
+                HitKind::Source { line: s, col: 0 }
+            } else {
+                HitKind::Other
+            };
+            hit.push(Hit { cell: ci, kind });
+            let mut row = src_wrap.rows[idx].clone();
+            if cell.cell_type == "code" {
+                prepend_line_number(&mut row, o, lay.ln_w as usize, theme);
+            }
+            s_lines.push(wrap_card_row(row, s_inner_w, pad, vbar, bstyle));
+        } else {
+            hit.push(Hit { cell: ci, kind: HitKind::Other });
+            s_lines.push(wrap_card_row(Line::raw(""), s_inner_w, pad, vbar, bstyle));
+        }
+    }
+    if src_area.height >= 2 {
+        s_lines.push(card_bottom_line(src_area.width, app.border_type, bstyle));
+    }
+    frame.render_widget(Paragraph::new(Text::from(s_lines)), src_area);
+
+    // Bottom 20%: fixed-height scrollable output pane
+    let o_inner_w = (out_area.width as usize).saturating_sub(2 * (1 + pad));
+    let o_rows = out_area.height.saturating_sub(2) as usize;
+    let out_len = block.out_len();
+    let out_scroll = if out_len <= o_rows || block.collapsed {
+        0
+    } else {
+        block.out_scroll.min(out_len - o_rows)
+    };
+    let out_bstyle = Style::new().fg(theme.border);
+    let (tl, tr, _, _, h, _, _, _) = border_chars(app.border_type);
+    let out_title = if block.collapsed {
+        format!(" output ({out_len} hidden) ")
+    } else if out_len > o_rows && o_rows > 0 {
+        format!(" output {}–{} of {out_len} · [ ] scrolls ", out_scroll + 1, (out_scroll + o_rows).min(out_len))
+    } else {
+        " output ".to_string()
+    };
+    let fill = (out_area.width as usize).saturating_sub(out_title.len() + 3);
+    let mut o_lines = Vec::with_capacity(out_area.height as usize);
+    o_lines.push(Line::from(vec![
+        Span::styled(format!("{tl}{h}"), out_bstyle),
+        Span::styled(out_title, Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
+    ]));
+    for r in 0..o_rows {
+        let line = if block.collapsed && r == 0 && out_len > 0 {
+            Line::styled(
+                format!("··· {out_len} output lines hidden (o) ···"),
+                Style::new().fg(theme.muted),
+            )
+        } else if !block.collapsed && out_scroll + r < out_len {
+            block.wrap.rows[block.src_rows() + out_scroll + r].clone()
+        } else if r == 0 && out_len == 0 {
+            Line::styled("(no output)", Style::new().fg(theme.muted))
+        } else {
+            Line::raw("")
+        };
+        o_lines.push(wrap_card_row(line, o_inner_w, pad, vbar, out_bstyle));
+        hit.push(Hit { cell: ci, kind: HitKind::Output });
+    }
+    if out_area.height >= 2 {
+        o_lines.push(card_bottom_line(out_area.width, app.border_type, out_bstyle));
+    }
+    frame.render_widget(Paragraph::new(Text::from(o_lines)), out_area);
+
+    // Output images in bottom 20% pane
+    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
+    if !zoomed && !block.collapsed && o_rows > 0 {
+        let img_area = Rect {
+            x: out_area.x,
+            y: out_area.y + 1,
+            width: out_area.width,
+            height: o_rows as u16,
+        };
+        for img in &block.images {
+            if img.line < block.src_lines {
+                continue;
+            }
+            let (row, x) = block.image_pos(img);
+            let ol = row - block.src_rows();
+            if ol + img.rows as usize <= out_scroll || ol >= out_scroll + o_rows {
+                continue;
+            }
+            if let Some(proto) = &img.proto {
+                let pos = SignedPosition {
+                    x: (x as u16 + 1 + pad as u16) as i16,
+                    y: (ol as isize - out_scroll as isize) as i16,
+                };
+                frame.render_widget(SlicedImage::new(proto, pos), img_area);
+            }
+        }
+    }
+    hit
+}
+
+/// Render the selected cell in split-pane fullscreen (`source` on left,
+/// `output` on right).
+fn paint_split_cell(
+    frame: &mut Frame,
+    app: &App,
+    lay: &FrameLayout,
+    left: Rect,
+    right: Rect,
+    theme: &UiTheme,
+) -> Vec<crate::app::Hit> {
+    use crate::app::{Hit, HitKind};
+    let ci = app.selected;
+    let Some(cell) = app.notebook.cells.get(ci) else { return Vec::new() };
+    let block = &app.rendered.blocks[ci];
+    let editing = lay.editing == Some(ci);
+    let pad = crate::config::get().ui.cell_padding as usize;
+    let (_, _, _, _, _, vbar, _, _) = border_chars(app.border_type);
+    let bstyle = card_border_style(cell, Pick::Selected, theme);
+    let run = app
+        .exec
+        .running
+        .iter()
+        .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+    let marks_str: String =
+        lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
+
+    // Left pane: source
+    let l_inner_w = (left.width as usize).saturating_sub(2 * (1 + pad));
+    let l_rows = left.height.saturating_sub(2) as usize;
+    let src_wrap = if editing { &lay.editor_wrap } else { &block.wrap };
+    let src_len = if editing { lay.editor_wrap.rows.len() } else { block.src_rows() };
+    let mut l_lines = Vec::with_capacity(left.height as usize);
+    l_lines.push(card_top_line(
+        cell,
+        Pick::Selected,
+        run,
+        editing,
+        block.elapsed,
+        marks_str,
+        left.width,
+        app.border_type,
+        theme,
+    ));
+    let mut hit = Vec::new();
+    for r in 0..l_rows {
+        let idx = lay.split_src_scroll + r;
+        if idx < src_len {
+            let o = src_wrap.origin[idx];
+            let kind = if editing || (cell.cell_type != "markdown" && !is_latex_raw(cell)) {
+                HitKind::Source { line: o.line, col: o.col }
+            } else if let Some(&s) = block.src_map.get(o.line) {
+                HitKind::Source { line: s, col: 0 }
+            } else {
+                HitKind::Other
+            };
+            hit.push(Hit { cell: ci, kind });
+            let mut row = src_wrap.rows[idx].clone();
+            if cell.cell_type == "code" {
+                prepend_line_number(&mut row, o, lay.ln_w as usize, theme);
+            }
+            l_lines.push(wrap_card_row(row, l_inner_w, pad, vbar, bstyle));
+        } else {
+            l_lines.push(wrap_card_row(Line::raw(""), l_inner_w, pad, vbar, bstyle));
+        }
+    }
+    if left.height >= 2 {
+        l_lines.push(card_bottom_line(left.width, app.border_type, bstyle));
+    }
+    frame.render_widget(Paragraph::new(Text::from(l_lines)), left);
+
+    // Right pane: output (20% width, wrapped to fit)
+    let r_inner_w = (right.width as usize).saturating_sub(2 * (1 + pad));
+    let r_rows = right.height.saturating_sub(2) as usize;
+    let out_wrapped = wrap_lines(&block.lines[block.src_lines..], r_inner_w.max(1) as u16).rows;
+    let out_len = out_wrapped.len();
+    let out_scroll = if out_len <= r_rows || block.collapsed {
+        0
+    } else {
+        block.out_scroll.min(out_len - r_rows)
+    };
+    let out_bstyle = Style::new().fg(theme.border);
+    let (tl, tr, _, _, h, _, _, _) = border_chars(app.border_type);
+    let out_title = if block.collapsed {
+        format!(" output ({out_len} hidden) ")
+    } else if out_len > r_rows && r_rows > 0 {
+        format!(" output {}–{} of {out_len} ", out_scroll + 1, (out_scroll + r_rows).min(out_len))
+    } else {
+        " output ".to_string()
+    };
+    let fill = (right.width as usize).saturating_sub(out_title.len() + 3);
+    let mut r_lines = Vec::with_capacity(right.height as usize);
+    r_lines.push(Line::from(vec![
+        Span::styled(format!("{tl}{h}"), out_bstyle),
+        Span::styled(out_title, Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
+    ]));
+    for r in 0..r_rows {
+        let line = if block.collapsed && r == 0 && out_len > 0 {
+            Line::styled(
+                format!("··· {out_len} output lines hidden (o) ···"),
+                Style::new().fg(theme.muted),
+            )
+        } else if !block.collapsed && out_scroll + r < out_len {
+            out_wrapped[out_scroll + r].clone()
+        } else if r == 0 && out_len == 0 {
+            Line::styled("(no output)", Style::new().fg(theme.muted))
+        } else {
+            Line::raw("")
+        };
+        r_lines.push(wrap_card_row(line, r_inner_w, pad, vbar, out_bstyle));
+    }
+    if right.height >= 2 {
+        r_lines.push(card_bottom_line(right.width, app.border_type, out_bstyle));
+    }
+    frame.render_widget(Paragraph::new(Text::from(r_lines)), right);
+
+    // Output images in right pane
+    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
+    if !zoomed && !block.collapsed && r_rows > 0 {
+        let out_area = Rect {
+            x: right.x,
+            y: right.y + 1,
+            width: right.width,
+            height: r_rows as u16,
+        };
+        for img in &block.images {
+            if img.line < block.src_lines {
+                continue;
+            }
+            let (row, x) = block.image_pos(img);
+            let ol = row - block.src_rows();
+            if ol + img.rows as usize <= out_scroll || ol >= out_scroll + r_rows {
+                continue;
+            }
+            if let Some(proto) = &img.proto {
+                let pos = SignedPosition {
+                    x: (x as u16 + 1 + pad as u16) as i16,
+                    y: (ol as isize - out_scroll as isize) as i16,
+                };
+                frame.render_widget(SlicedImage::new(proto, pos), out_area);
+            }
+        }
+    }
+    hit
+}
+
 /// Editor cursor: real terminal cursor at the edit position.
 fn paint_cursor(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Option<(u16, u16)> {
-    let body = lay.body;
     let mut cursor_at = None;
     if let Some((row, x)) = lay.editor_cursor {
-        let abs = lay.starts[app.selected] + 1 + row;
+        let is_code = app.notebook.cells.get(app.selected).is_some_and(|c| c.cell_type == "code");
+        let ln_w = if is_code { lay.ln_w } else { 0 };
+        if let Some((left, _)) = lay.split {
+            let pad = crate::config::get().ui.cell_padding;
+            let rel = row.saturating_sub(lay.split_src_scroll);
+            if (rel as u16) < left.height.saturating_sub(2) {
+                let pos = (
+                    left.x + (x as u16 + 1 + pad + ln_w).min(left.width.saturating_sub(2)),
+                    left.y + 1 + rel as u16,
+                );
+                frame.set_cursor_position(pos);
+                cursor_at = Some(pos);
+            }
+            return cursor_at;
+        }
+        if app.fullscreen {
+            let body = lay.body;
+            let out_h = ((body.height as usize * 20) / 100)
+                .max(3)
+                .min(body.height.saturating_sub(3) as usize) as u16;
+            let src_h = body.height.saturating_sub(out_h);
+            let s_rows = src_h.saturating_sub(2) as usize;
+            let src_scroll = if s_rows > 0 && row >= s_rows { row + 1 - s_rows } else { 0 };
+            let rel = row.saturating_sub(src_scroll);
+            if (rel as u16) < src_h.saturating_sub(2) {
+                let pad = crate::config::get().ui.cell_padding;
+                let pos = (
+                    body.x + (x as u16 + 1 + pad + ln_w).min(body.width.saturating_sub(2)),
+                    body.y + 1 + rel as u16,
+                );
+                frame.set_cursor_position(pos);
+                cursor_at = Some(pos);
+            }
+            return cursor_at;
+        }
+        let body = lay.body;
+        let left = chrome_left(app.cell_style, crate::config::get().ui.cell_padding);
+        let vpad = if app.cell_style == crate::config::CellStyle::Bordered && is_code {
+            crate::config::get().ui.cell_vpadding as usize
+        } else {
+            0
+        };
+        let abs = lay.starts[app.selected] + 1 + vpad + row;
         if abs >= app.view.scroll && ((abs - app.view.scroll) as u16) < body.height {
             let pos = (
-                body.x + (x as u16 + GUTTER).min(body.width.saturating_sub(1)),
+                body.x + (x as u16 + left + ln_w).min(body.width.saturating_sub(1)),
                 body.y + (abs - app.view.scroll) as u16,
             );
             frame.set_cursor_position(pos);
@@ -538,25 +1323,25 @@ fn paint_cursor(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Option<(u16,
     cursor_at
 }
 
-fn paint_status(frame: &mut Frame, app: &App, status: Rect) {
+fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     let (mode_label, mode_bg) = match app.editor.as_ref().map(|e| e.mode()) {
-        None if app.visual.is_some() => (" V-LINE ", VISUAL_COLOR),
-        None => (" VIEW ", Color::Cyan),
-        Some(ModeKind::Insert) => (" INSERT ", Color::Green),
-        Some(ModeKind::Visual) => (" VISUAL ", Color::Magenta),
-        Some(ModeKind::VisualLine) => (" V-LINE ", Color::Magenta),
-        Some(ModeKind::VisualBlock) => (" V-BLOCK ", Color::Magenta),
-        Some(ModeKind::Replace) => (" REPLACE ", Color::Red),
-        Some(ModeKind::Pending) => (" O-PEND ", Color::Yellow),
-        Some(ModeKind::Cmdline) => (" CMD ", Color::Yellow),
-        Some(ModeKind::Normal) => (" NORMAL ", Color::Yellow),
+        None if app.visual.is_some() => (" V-LINE ", theme.border_visual),
+        None => (" VIEW ", theme.mode_view),
+        Some(ModeKind::Insert) => (" INSERT ", theme.mode_insert),
+        Some(ModeKind::Visual) => (" VISUAL ", theme.mode_visual),
+        Some(ModeKind::VisualLine) => (" V-LINE ", theme.mode_visual),
+        Some(ModeKind::VisualBlock) => (" V-BLOCK ", theme.mode_visual),
+        Some(ModeKind::Replace) => (" REPLACE ", theme.mode_replace),
+        Some(ModeKind::Pending) => (" O-PEND ", theme.mode_pending),
+        Some(ModeKind::Cmdline) => (" CMD ", theme.mode_normal),
+        Some(ModeKind::Normal) => (" NORMAL ", theme.mode_normal),
     };
     let kernel_state = if app.exec.kernel.is_none() {
-        Span::styled("◌ no kernel", Style::new().fg(Color::DarkGray))
+        Span::styled("◌ no kernel", Style::new().fg(theme.kernel_none))
     } else if app.exec.kernel_busy {
-        Span::styled("● busy", Style::new().fg(Color::Yellow))
+        Span::styled("● busy", Style::new().fg(theme.kernel_busy))
     } else {
-        Span::styled("○ idle", Style::new().fg(Color::Green))
+        Span::styled("○ idle", Style::new().fg(theme.kernel_idle))
     };
     // rightmost slot: prompt input, nvim's cmdline, a pending question, then
     // the message
@@ -577,23 +1362,40 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect) {
     } else {
         app.message.clone().unwrap_or_default()
     };
-    // a pending question takes the whole line, so its choices always fit
+    let badge = Style::new().fg(theme.badge_fg).bg(mode_bg).add_modifier(Modifier::BOLD);
+    let mut bar_style = Style::new();
+    if let Some(bg) = theme.status_bg {
+        bar_style = bar_style.bg(bg);
+    }
+    if let Some(fg) = theme.status_fg {
+        bar_style = bar_style.fg(fg);
+    }
+    let fs_tag = if app.fullscreen {
+        match app.fullscreen_layout {
+            crate::config::FullscreenLayout::Split => " [SPLIT]",
+            crate::config::FullscreenLayout::Stacked => " [FULL]",
+        }
+    } else {
+        ""
+    };
     let status_line = if app.confirm.is_some() {
+        Line::from(vec![Span::styled(mode_label, badge), Span::raw(format!(" {tail}"))])
+    } else if app.status_bar == crate::config::StatusBarMode::Minimal {
         Line::from(vec![
-            Span::styled(
-                mode_label,
-                Style::new().fg(Color::Black).bg(mode_bg).add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(format!(" {tail}")),
+            Span::styled(mode_label, badge),
+            Span::raw(format!(
+                " {}/{}{fs_tag} ",
+                app.selected + 1,
+                app.notebook.cells.len()
+            )),
+            kernel_state,
+            Span::raw(format!("  {tail}")),
         ])
     } else {
         Line::from(vec![
-            Span::styled(
-                mode_label,
-                Style::new().fg(Color::Black).bg(mode_bg).add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(mode_label, badge),
             Span::raw(format!(
-                " {}{}  cell {}/{}  ",
+                " {}{}  cell {}/{}{fs_tag}  ",
                 if app.is_scratch() { "[scratch]".into() } else { app.path.display().to_string() },
                 if app.dirty { " [+]" } else { "" },
                 app.selected + 1,
@@ -603,7 +1405,7 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect) {
             Span::raw(format!("  {tail}")),
         ])
     };
-    frame.render_widget(Paragraph::new(status_line), status);
+    frame.render_widget(Paragraph::new(status_line).style(bar_style), status);
 }
 
 /// Popups and overlays, in stacking order. `&mut App` only because each
@@ -613,8 +1415,10 @@ fn paint_overlays(
     app: &mut App,
     lay: &FrameLayout,
     cursor_at: Option<(u16, u16)>,
+    theme: &UiTheme,
 ) {
     let body = lay.body;
+    let panel = app.rendered.panel_with_theme(theme);
     // the completion popup belongs to the text; overlays (docs pager, help,
     // logs, ...) draw over it
     if let (Some(c), Some(at)) = (&mut app.completion, cursor_at)
@@ -626,7 +1430,7 @@ fn paint_overlays(
         let typed: String =
             lay.editor_src.chars().skip(start).take(end.saturating_sub(start)).collect();
         let typed_w = typed.trim_start_matches('.').width() as u16;
-        draw_completion(frame, c, at, typed_w, body, &app.rendered.panel());
+        draw_completion(frame, c, at, typed_w, body, &panel);
     }
     // signature help: under the line, or above it while completion has the
     // space below (nvim-style)
@@ -649,13 +1453,19 @@ fn paint_overlays(
         } else {
             0
         };
-        draw_signature(frame, sig, at, back, completion_below, body, &app.rendered.panel());
+        draw_signature(frame, sig, at, back, completion_below, body, &panel);
     }
     match &mut app.overlay {
-        Some(Overlay::Help(help)) => draw_help(frame, help),
-        Some(Overlay::Logs(logs)) => draw_logs(frame, logs),
-        Some(Overlay::Debug(text)) => draw_debug(frame, text),
-        Some(Overlay::Pager(pager)) => draw_pager(frame, pager),
+        Some(Overlay::Help(help)) => draw_help(frame, help, theme),
+        Some(Overlay::Logs(logs)) => draw_logs(frame, logs, theme),
+        Some(Overlay::Debug(text)) => draw_debug(frame, text, theme),
+        Some(Overlay::Pager(pager)) => draw_pager(frame, pager, theme),
+        Some(Overlay::OutputMenu(menu)) => draw_output_menu(frame, menu, theme),
+        Some(Overlay::OutputView(view)) => {
+            if let Some(block) = app.rendered.blocks.get(app.selected) {
+                draw_output_view(frame, view, app.selected, block, theme);
+            }
+        }
         // centered, any key closes
         Some(Overlay::Zoom(proto)) => {
             frame.render_widget(ratatui::widgets::Clear, body);
@@ -672,28 +1482,25 @@ fn paint_overlays(
         && p.kind == crate::app::PromptKind::Command
     {
         let found = crate::app::cmd_completions(p.typed(), &app.exec.installed);
-        draw_cmdline(frame, &p.buf, &found, p.menu.as_ref().map(|m| m.1));
+        draw_cmdline(frame, &p.buf, &found, p.menu.as_ref().map(|m| m.1), theme);
     } else if let Some(c) =
         app.editor.as_ref().and_then(|e| e.cmdline()).and_then(|c| c.strip_prefix(':'))
     {
-        draw_cmdline(frame, c, &[], None); // nvim's own `:` line, same look
+        draw_cmdline(frame, c, &[], None, theme); // nvim's own `:` line, same look
     }
     if let Some(side) = lay.side {
-        draw_marks(frame, side, app, &lay.marks);
+        draw_marks(frame, side, app, &lay.marks, theme);
     }
     if let Some(req) = &app.stdin_req {
-        draw_stdin(frame, req);
+        draw_stdin(frame, req, theme);
     }
     if let Some(pick) = &app.kernel_pick {
-        draw_kernels(frame, pick);
+        draw_kernels(frame, pick, theme);
     }
 }
 
 /// Width of the marks sidebar, borders included.
 const MARKS_W: u16 = 28;
-
-/// How mark letters show: in cell headers and the sidebar.
-const MARK_STYLE: Style = Style::new().fg(Color::Yellow).add_modifier(Modifier::BOLD);
 
 /// (cell index, letter) for every mark whose cell still exists, in notebook
 /// order (an outline), letters in order within a cell.
@@ -706,17 +1513,18 @@ fn mark_entries(app: &App) -> Vec<(usize, char)> {
 
 /// The marks sidebar: one row per mark, `'a  12  first line of the cell`,
 /// the selected cell's marks highlighted.
-fn draw_marks(frame: &mut Frame, area: Rect, app: &App, marks: &[(usize, char)]) {
+fn draw_marks(frame: &mut Frame, area: Rect, app: &App, marks: &[(usize, char)], theme: &UiTheme) {
     use ratatui::widgets::{Block, BorderType};
-    let dim = Style::new().fg(Color::DarkGray);
+    let dim = Style::new().fg(theme.border);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(dim)
-        .title(Span::styled(" Marks ", Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD)))
-        .title_bottom(Line::styled(" 'a jumps ", dim).right_aligned());
+        .title(Span::styled(" Marks ", Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)))
+        .title_bottom(Line::styled(" 'a jumps ", Style::new().fg(theme.muted)).right_aligned());
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let num_w = app.notebook.cells.len().to_string().len();
+    let mark_style = Style::new().fg(theme.mark).add_modifier(Modifier::BOLD);
     let lines: Vec<Line> = marks
         .iter()
         .map(|&(i, c)| {
@@ -734,8 +1542,8 @@ fn draw_marks(frame: &mut Frame, area: Rect, app: &App, marks: &[(usize, char)])
                 Style::default()
             };
             Line::from(vec![
-                Span::styled(format!(" '{c} "), MARK_STYLE),
-                Span::styled(format!("{:>num_w$} ", i + 1), dim),
+                Span::styled(format!(" '{c} "), mark_style),
+                Span::styled(format!("{:>num_w$} ", i + 1), Style::new().fg(theme.muted)),
                 Span::styled(first, text),
             ])
         })
@@ -746,12 +1554,18 @@ fn draw_marks(frame: &mut Frame, area: Rect, app: &App, marks: &[(usize, char)])
 /// The `:` command line: a rounded box in the accent colour a quarter of
 /// the way down, titled and prompted like noice.nvim's cmdline popup. Its
 /// completions `found` (line, note) hang below it, `chosen` highlighted.
-fn draw_cmdline(frame: &mut Frame, text: &str, found: &[(String, &str)], chosen: Option<usize>) {
+fn draw_cmdline(
+    frame: &mut Frame,
+    text: &str,
+    found: &[(String, &str)],
+    chosen: Option<usize>,
+    theme: &UiTheme,
+) {
     use ratatui::widgets::{Block, BorderType, Clear, Padding};
     let area = frame.area();
     let mut rect = centered(area, area.width.saturating_sub(6).clamp(26, 72), 3);
     rect.y = (area.y + area.height / 4).min(area.bottom().saturating_sub(rect.height));
-    let accent = Style::new().fg(Color::Cyan);
+    let accent = Style::new().fg(theme.accent);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(accent)
@@ -777,7 +1591,7 @@ fn draw_cmdline(frame: &mut Frame, text: &str, found: &[(String, &str)], chosen:
     let menu = Rect { y: rect.bottom(), height: rows as u16 + 2, ..rect };
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::DarkGray))
+        .border_style(Style::new().fg(theme.border))
         .padding(Padding::horizontal(1));
     let inner = block.inner(menu);
     let name_w = found.iter().map(|(c, _)| c.width()).max().unwrap_or(0);
@@ -790,7 +1604,7 @@ fn draw_cmdline(frame: &mut Frame, text: &str, found: &[(String, &str)], chosen:
         .map(|(i, (cmd, note))| {
             let line = Line::from(vec![
                 Span::raw(format!("{cmd:name_w$}  ")),
-                Span::styled(*note, Style::new().fg(Color::DarkGray)),
+                Span::styled(*note, Style::new().fg(theme.muted)),
             ]);
             if chosen == Some(i) {
                 line.style(Style::new().add_modifier(Modifier::REVERSED))

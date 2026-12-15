@@ -29,6 +29,134 @@ impl EditorChoice {
     }
 }
 
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiThemePreset {
+    Auto,
+    CatppuccinMocha,
+    TokyoNight,
+    GruvboxDark,
+    Nord,
+    MinimalDark,
+    MinimalLight,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CellStyle {
+    Bordered,
+    Gutter,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum BorderStyle {
+    Rounded,
+    Plain,
+    Double,
+    Thick,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StatusBarMode {
+    Full,
+    Minimal,
+    Hidden,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum FullscreenLayout {
+    Stacked,
+    Split,
+}
+
+/// Optional per-token color overrides under `[ui.colors]`. Values can be
+/// hex (`"#89b4fa"`) or terminal ANSI names (`"cyan"`, `"dark_gray"`, etc.).
+#[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiColors {
+    pub accent: Option<String>,
+    pub border: Option<String>,
+    pub border_active: Option<String>,
+    pub border_visual: Option<String>,
+    pub code: Option<String>,
+    pub markdown: Option<String>,
+    pub raw: Option<String>,
+    pub output: Option<String>,
+    pub stderr: Option<String>,
+    pub error: Option<String>,
+    pub muted: Option<String>,
+    pub status_bg: Option<String>,
+    pub status_fg: Option<String>,
+    pub badge_fg: Option<String>,
+    pub mark: Option<String>,
+    pub panel_bg: Option<String>,
+    pub panel_sel: Option<String>,
+}
+
+/// UI layout, border, and mode defaults under `[ui]`.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Cell presentation style: `"bordered"` (minimalist cards) or `"gutter"` (`▌ ` bar).
+    pub cell_style: CellStyle,
+    /// Box border style when `cell_style = "bordered"`: `"rounded"`, `"plain"`, `"double"`, or `"thick"`.
+    pub border_type: BorderStyle,
+    /// Horizontal padding inside cell borders (in columns).
+    pub cell_padding: u16,
+    /// Vertical top and bottom padding inside bordered code cells (in rows).
+    pub cell_vpadding: u16,
+    /// Blank rows between cell cards.
+    pub cell_gap: u16,
+    /// Show 1-based line numbers inside code cells.
+    pub show_line_numbers: bool,
+    /// Show cell execution duration in the cell header.
+    pub show_execution_time: bool,
+    /// Show the marks sidebar when marks exist and the terminal is wide enough.
+    pub show_marks_sidebar: bool,
+    /// Keep a fixed output window height (`max_output_rows`) in normal view whenever a cell has output.
+    pub fixed_output_window: bool,
+    /// Render inline and output images (toggle live with `gi` or `:images`).
+    pub render_images: bool,
+    /// Status bar density: `"full"`, `"minimal"`, or `"hidden"`.
+    pub status_bar: StatusBarMode,
+    /// Default layout in cell fullscreen mode (`zf`): `"stacked"` or `"split"`.
+    pub fullscreen_layout: FullscreenLayout,
+    /// Automatically enter cell fullscreen mode when editing a cell.
+    pub fullscreen_on_edit: bool,
+    /// Wrap long output lines in the fullscreen output viewer (`O` -> view).
+    pub output_wrap: bool,
+    /// Horizontal outer margin (columns on each side) for minimalist/zen framing (`0` = full width).
+    pub zen_margins: u16,
+    /// Per-token color overrides (`[ui.colors]`).
+    pub colors: UiColors,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            cell_style: CellStyle::Bordered,
+            border_type: BorderStyle::Rounded,
+            cell_padding: 1,
+            cell_vpadding: 1,
+            cell_gap: 0,
+            show_line_numbers: false,
+            show_execution_time: true,
+            show_marks_sidebar: true,
+            fixed_output_window: true,
+            render_images: true,
+            status_bar: StatusBarMode::Full,
+            fullscreen_layout: FullscreenLayout::Stacked,
+            fullscreen_on_edit: false,
+            output_wrap: true,
+            zen_margins: 0,
+            colors: UiColors::default(),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -116,6 +244,12 @@ pub struct Config {
     /// Format every code cell with `formatter` each time you save with `w`, `W` or `:w`. Autosaves
     /// don't format.
     pub format_on_save: bool,
+    /// UI color preset for borders, status bar, and overlays. One of `"auto"`,
+    /// `"catppuccin-mocha"`, `"tokyo-night"`, `"gruvbox-dark"`, `"nord"`,
+    /// `"minimal-dark"`, or `"minimal-light"`.
+    pub ui_theme: UiThemePreset,
+    /// UI layout, border, and mode configuration (`[ui]` and `[ui.colors]`).
+    pub ui: UiConfig,
 }
 
 impl Default for Config {
@@ -125,7 +259,7 @@ impl Default for Config {
             image_scale: 0.0,
             figure_format: String::new(),
             max_math_rows: 4,
-            max_output_rows: 15,
+            max_output_rows: 5,
             autosave_secs: 30,
             theme: "base16-ocean.dark".into(),
             editor: EditorChoice::Auto,
@@ -136,6 +270,8 @@ impl Default for Config {
             recolor_plots: true,
             formatter: "ruff format -".into(),
             format_on_save: false,
+            ui_theme: UiThemePreset::Auto,
+            ui: UiConfig::default(),
         }
     }
 }
@@ -216,5 +352,33 @@ mod tests {
         assert!(EditorChoice::Nvim.wants_nvim(None));
         assert!(!EditorChoice::Builtin.wants_nvim(Some(&with)));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn ui_config_and_theme_parse_with_unknown_field_checks() {
+        let c: Config = toml::from_str(
+            r##"
+            ui_theme = "tokyo-night"
+            [ui]
+            cell_style = "gutter"
+            border_type = "plain"
+            status_bar = "minimal"
+            fullscreen_layout = "split"
+            zen_margins = 4
+            [ui.colors]
+            accent = "#7aa2f7"
+            border = "dark_gray"
+            "##,
+        )
+        .unwrap();
+        assert_eq!(c.ui_theme, UiThemePreset::TokyoNight);
+        assert_eq!(c.ui.cell_style, CellStyle::Gutter);
+        assert_eq!(c.ui.border_type, BorderStyle::Plain);
+        assert_eq!(c.ui.status_bar, StatusBarMode::Minimal);
+        assert_eq!(c.ui.fullscreen_layout, FullscreenLayout::Split);
+        assert_eq!(c.ui.zen_margins, 4);
+        assert_eq!(c.ui.colors.accent.as_deref(), Some("#7aa2f7"));
+        assert!(toml::from_str::<Config>("[ui]\nbad_key = 1").is_err());
+        assert!(toml::from_str::<Config>("[ui.colors]\nbad_color = \"red\"").is_err());
     }
 }

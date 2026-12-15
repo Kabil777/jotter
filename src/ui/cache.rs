@@ -53,6 +53,22 @@ pub struct Rendered {
     pub(super) lang_hints: Vec<String>,
     /// Body width blocks are wrapped to (0 until the first draw).
     pub(super) width: u16,
+    pub(super) src_chrome: u16,
+    pub(super) out_chrome: u16,
+    /// 40% of viewport height cap for inline/output images (0 = unset).
+    pub(super) max_view_img_rows: u16,
+    /// Whether images (plots, markdown images, rendered math) are rendered.
+    pub(super) render_images: bool,
+    /// Cached highlighted+wrapped live editor buffer `(src, lang, line_count, visual, wrap_w, wrapped)`.
+    #[allow(clippy::type_complexity)]
+    pub(super) editor_cache: Option<(
+        String,
+        String,
+        usize,
+        Option<(crate::nvim::ModeKind, (usize, usize), (usize, usize))>,
+        u16,
+        super::block::Wrapped,
+    )>,
     pub blocks: Vec<CellBlock>,
     /// Frames drawn, for the blocks' `seen`.
     pub(super) frame: u64,
@@ -195,6 +211,11 @@ impl Rendered {
             lang: notebook_language(nb),
             lang_hints: lexer_hints(nb.extra.get("metadata").and_then(|m| m.get("language_info"))),
             width: 0,
+            src_chrome: GUTTER,
+            out_chrome: 0,
+            max_view_img_rows: 0,
+            render_images: true,
+            editor_cache: None,
             blocks: Vec::new(),
             frame: 0,
         };
@@ -207,32 +228,76 @@ impl Rendered {
         self.picker = picker;
     }
 
+    /// Toggle image rendering on/off; evicts cached blocks so they rebuild.
+    pub fn set_render_images(&mut self, on: bool) {
+        if self.render_images != on {
+            self.render_images = on;
+            for b in &mut self.blocks {
+                b.evict();
+                b.laid_for = None;
+            }
+        }
+    }
+
+    /// Cap image heights to 40% of the current viewport height.
+    pub fn set_viewport_height(&mut self, height: u16) {
+        let cap = ((height as usize * 40) / 100).max(3) as u16;
+        if self.max_view_img_rows != cap {
+            self.max_view_img_rows = cap;
+            for b in &mut self.blocks {
+                if !b.images.is_empty() {
+                    b.laid_for = None;
+                }
+            }
+        }
+    }
+
+    /// Update horizontal chrome widths (for bordered vs gutter style);
+    /// invalidates laid-out blocks when changed.
+    pub fn set_chrome(&mut self, src_chrome: u16, out_chrome: u16) {
+        if self.src_chrome != src_chrome || self.out_chrome != out_chrome {
+            self.src_chrome = src_chrome;
+            self.out_chrome = out_chrome;
+            for b in &mut self.blocks {
+                b.laid_for = None;
+                b.wrap = super::block::Wrapped::default();
+            }
+        }
+    }
+
     /// Lay every block out for `width`: rendered blocks rewrap, the rest get
     /// measured by a layout pass. Only blocks laid out for another width do
     /// work, so steady-state frames pay nothing.
     pub fn relayout(&mut self, width: u16, nb: &Notebook) {
         self.width = width;
         for (i, cell) in nb.cells.iter().enumerate().take(self.blocks.len()) {
-            let b = &self.blocks[i];
-            if b.laid_for == Some(width) {
-                continue;
-            }
-            // an image fitted to the old width (or too wide for the new one)
-            // changes size: back to a measured block, re-rendered when seen
-            let refit = b
-                .images
-                .iter()
-                .any(|im| im.want.is_some_and(|px| self.shown_px(px, false) != Some(im.px)));
-            if b.rendered && refit {
-                let new = self.render_cell(cell, b.full_images, true);
-                self.replace(i, new);
-            } else if b.rendered {
-                self.blocks[i].rewrap(width);
-            } else {
-                let rows = self.render_cell(cell, b.full_images, true).rows;
-                let b = &mut self.blocks[i];
-                (b.rows, b.laid_for) = (rows, Some(width));
-            }
+            self.relayout_one(i, width, cell);
+        }
+    }
+
+    /// Lay out a single cell `i` for `width` (used in fullscreen mode so
+    /// toggling fullscreen never re-encodes images in off-screen cells).
+    pub fn relayout_one(&mut self, i: usize, width: u16, cell: &Cell) {
+        self.width = width;
+        let Some(b) = self.blocks.get(i) else { return };
+        if b.laid_for == Some(width) {
+            return;
+        }
+        // an image fitted to the old width (or too wide for the new one)
+        // changes size: back to a measured block, re-rendered when seen
+        let refit = b
+            .images
+            .iter()
+            .any(|im| im.want.is_some_and(|px| self.shown_px(px, false) != Some(im.px)));
+        if b.rendered && refit {
+            let new = self.render_cell(cell, b.full_images, true);
+            self.replace(i, new);
+        } else if b.rendered {
+            self.blocks[i].rewrap(width, self.src_chrome, self.out_chrome);
+        } else {
+            let rows = self.render_cell(cell, b.full_images, true).rows;
+            let b = &mut self.blocks[i];
+            (b.rows, b.laid_for) = (rows, Some(width));
         }
     }
 
@@ -477,7 +542,7 @@ impl Rendered {
             rendered: true,
             ..CellBlock::empty()
         };
-        block.rewrap(self.width);
+        block.rewrap(self.width, self.src_chrome, self.out_chrome);
         if est {
             block.evict();
         }
@@ -566,8 +631,16 @@ impl Rendered {
             return Some(px);
         }
         // less the gutter: images in a source (markdown) sit right of it
-        let max_w = self.width.saturating_sub(GUTTER) as u32 * font.width as u32;
-        let max_h = max_image_rows() as u32 * font.height as u32;
+        let max_w =
+            self.width.saturating_sub(self.src_chrome.max(self.out_chrome)) as u32 * font.width as u32;
+        let cfg_rows = max_image_rows();
+        let cap_rows = match (cfg_rows, self.max_view_img_rows) {
+            (0, 0) => 0,
+            (0, v) => v,
+            (c, 0) => c,
+            (c, v) => c.min(v),
+        };
+        let max_h = cap_rows as u32 * font.height as u32;
         Some(fit_px(px, max_w, max_h))
     }
 
@@ -602,7 +675,7 @@ impl Rendered {
         let data = output.get("data")?;
         for mime in ["image/png", "image/jpeg", "image/gif"] {
             let Some(v) = data.get(mime) else { continue };
-            return bytes_px(&b64_bytes(v)?);
+            return b64_head_px(v);
         }
         crate::latex::svg_px(&join_multiline(data.get("image/svg+xml")?))
     }
@@ -634,6 +707,9 @@ impl Rendered {
     /// Otherwise it is shown at the size its metadata asks for (see
     /// `display_px`), as JupyterLab does, times `image_scale`.
     fn try_image(&self, output: &Value, full: bool, est: bool) -> Option<InlineImage> {
+        if !self.render_images {
+            return None;
+        }
         let s = image_scale(self.picker.as_ref()?.font_size().height);
         let scaled = |(w, h): (u32, u32)| ((w as f32 * s) as u32, (h as f32 * s) as u32);
         let want = |px| if full { px } else { scaled(display_px(output, px)) };
@@ -674,6 +750,9 @@ impl Rendered {
 
     /// text/latex output (e.g. sympy) -> rendered math image.
     fn try_latex(&self, output: &Value, est: bool) -> Option<InlineImage> {
+        if !self.render_images {
+            return None;
+        }
         let picker = self.picker.as_ref()?;
         let tex = join_multiline(output.get("data")?.get("text/latex")?);
         if est {
@@ -691,7 +770,9 @@ impl Rendered {
         images: &mut Vec<InlineImage>,
         est: bool,
     ) {
-        let rendered = if est {
+        let rendered = if !self.render_images {
+            None
+        } else if est {
             self.sized_math(1, MATH_ROWS_GUESS.min(crate::config::get().max_math_rows))
         } else {
             self.picker
@@ -842,6 +923,28 @@ pub(super) fn b64_bytes(v: &Value) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD.decode(b64).ok()
 }
 
+/// Fast header-only pixel size from a base64 image without decoding the full payload.
+pub(super) fn b64_head_px(v: &Value) -> Option<(u32, u32)> {
+    let raw = join_multiline(v);
+    let mut head = String::with_capacity(4096);
+    for ch in raw.chars() {
+        if !ch.is_ascii_whitespace() {
+            head.push(ch);
+            if head.len() == 4096 {
+                break;
+            }
+        }
+    }
+    let usable = head.len() - (head.len() % 4);
+    if usable >= 32
+        && let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&head[..usable])
+        && let Some(px) = bytes_px(&bytes)
+    {
+        return Some(px);
+    }
+    bytes_px(&b64_bytes(v)?)
+}
+
 /// Pixel size of an encoded raster image, read from its header.
 pub(super) fn bytes_px(bytes: &[u8]) -> Option<(u32, u32)> {
     image::ImageReader::new(std::io::Cursor::new(bytes))
@@ -937,8 +1040,28 @@ pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
         ),
         _ => return vec![],
     };
-    // any remaining \r is a pending-overwrite marker from stream collapsing
-    let text = expand_tabs(&text.replace('\r', ""));
+    // any remaining \r is a pending-overwrite marker from stream collapsing;
+    // cap huge lines/outputs so pathological kernel spam never hangs the UI
+    let cleaned = text.replace('\r', "");
+    let lines_vec: Vec<&str> = cleaned.lines().collect();
+    let tail_start = lines_vec.len().saturating_sub(4000);
+    let mut bounded = String::new();
+    for (idx, l) in lines_vec[tail_start..].iter().enumerate() {
+        if idx > 0 {
+            bounded.push('\n');
+        }
+        if l.len() > 4096 {
+            let mut cut = 4096;
+            while !l.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            bounded.push_str(&l[..cut]);
+            bounded.push('…');
+        } else {
+            bounded.push_str(l);
+        }
+    }
+    let text = expand_tabs(&bounded);
     match text.into_text() {
         Ok(t) => t
             .lines

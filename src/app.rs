@@ -163,6 +163,23 @@ pub struct Logs {
 /// Columns one `h`/`l` press or horizontal wheel tick scrolls the log.
 const LOG_HSTEP: usize = 8;
 
+/// `O`: output action menu for the selected cell.
+pub struct OutputMenu {
+    pub selected: usize,
+    pub has_image: bool,
+    pub collapsed: bool,
+    pub out_lines: usize,
+}
+
+/// Fullscreen scrollable/searchable output inspector (`O` -> `v`).
+pub struct OutputView {
+    pub top: usize,
+    pub x: usize,
+    pub wrap: bool,
+    pub filter: String,
+    pub typing: bool,
+}
+
 /// What covers the notebook, one at a time; keys go to it first.
 pub enum Overlay {
     /// `?`: the key reference.
@@ -175,6 +192,10 @@ pub enum Overlay {
     Debug(String),
     /// `zi`: an image, fullscreen.
     Zoom(ratatui_image::sliced::SlicedProtocol),
+    /// `O`: output action menu.
+    OutputMenu(OutputMenu),
+    /// `O` -> `v`: fullscreen output viewer.
+    OutputView(OutputView),
 }
 
 /// (row, col) in chars -> char offset into `source` (rows split on '\n').
@@ -225,6 +246,16 @@ const COMMANDS: &[(&str, &str)] = &[
     ("rows", "output rows shown: rows 30, or rows for the config's"),
     ("delm", "delete marks: delm ab"),
     ("delm!", "delete all marks"),
+    ("theme", "UI theme: auto, catppuccin-mocha, tokyo-night, gruvbox-dark, nord, minimal-dark, minimal-light"),
+    ("style", "cell style: bordered or gutter"),
+    ("border", "border type: rounded, plain, double, thick"),
+    ("status", "status bar: full, minimal, hidden"),
+    ("fullscreen", "toggle cell fullscreen mode"),
+    ("layout", "fullscreen layout: stacked or split"),
+    ("output", "open output menu for selected cell"),
+    ("ln", "toggle line numbers in code cells"),
+    ("images", "toggle rendering images"),
+    ("saveimage", "save cell image output to temp dir"),
 ];
 
 /// Completions of the `:` line `typed`, as (whole line, note): commands that
@@ -377,6 +408,22 @@ pub struct App {
     count: Option<usize>,
     /// Last status message sent to the log (ui::draw logs each one once).
     pub logged_status: Option<String>,
+    /// Active UI theme preset (initialized from config, changeable via `:theme`).
+    pub ui_theme: crate::config::UiThemePreset,
+    /// Active cell presentation style (`bordered` or `gutter`).
+    pub cell_style: crate::config::CellStyle,
+    /// Active box border style for bordered cards.
+    pub border_type: crate::config::BorderStyle,
+    /// Active status bar mode (`full`, `minimal`, `hidden`).
+    pub status_bar: crate::config::StatusBarMode,
+    /// Cell fullscreen mode (`zf`).
+    pub fullscreen: bool,
+    /// Cell fullscreen layout (`stacked` or `split`).
+    pub fullscreen_layout: crate::config::FullscreenLayout,
+    /// Show 1-based line numbers in code cells (`gl` or `:ln`).
+    pub show_line_numbers: bool,
+    /// Render inline/output images (`gi` or `:images`).
+    pub render_images: bool,
 }
 
 /// Jump list depth (vim's is 100).
@@ -460,6 +507,14 @@ impl App {
             redo_stack: Vec::new(),
             count: None,
             logged_status: None,
+            ui_theme: crate::config::get().ui_theme,
+            cell_style: crate::config::get().ui.cell_style,
+            border_type: crate::config::get().ui.border_type,
+            status_bar: crate::config::get().ui.status_bar,
+            fullscreen: false,
+            fullscreen_layout: crate::config::get().ui.fullscreen_layout,
+            show_line_numbers: crate::config::get().ui.show_line_numbers,
+            render_images: crate::config::get().ui.render_images,
         };
         app.disk_mtime = mtime(&app.path);
         if is_new && !app.is_scratch() {

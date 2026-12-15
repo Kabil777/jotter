@@ -42,6 +42,9 @@ fn a_failed_nvim_start_is_tried_once_and_reported_once() {
     assert!(!app.use_nvim, "tests are pinned to the builtin editor");
     app.use_nvim = true;
     app.nvim_spawn = Some(std::thread::spawn(|| Err(anyhow::anyhow!("init.lua broke"))));
+    while !app.nvim_spawn.as_ref().unwrap().is_finished() {
+        std::thread::yield_now();
+    }
     app.open_editor(false);
     assert!(app.editor.as_ref().unwrap().is_builtin());
     let message = app.message.take().unwrap();
@@ -807,4 +810,37 @@ fn marks_set_jump_and_follow_their_cell() {
     }
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.marks.is_empty());
+}
+
+#[test]
+fn fullscreen_and_output_menu_key_flows() {
+    let mut app = one_cell_app("fs-out");
+    app.notebook.cells[0].outputs = Some(vec![stream("hello\nworld\n")]);
+    app.rendered.rebuild_all(&app.notebook);
+
+    // zf toggles fullscreen, zl toggles layout, Esc exits fullscreen
+    app.on_key(key('z'));
+    app.on_key(key('f'));
+    assert!(app.fullscreen);
+    app.on_key(key('z'));
+    app.on_key(key('l'));
+    assert_eq!(app.fullscreen_layout, crate::config::FullscreenLayout::Split);
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(!app.fullscreen);
+
+    // O opens output menu, v opens output viewer, q closes
+    app.on_key(key('O'));
+    assert!(matches!(app.overlay, Some(Overlay::OutputMenu(_))));
+    app.on_key(key('v'));
+    assert!(matches!(app.overlay, Some(Overlay::OutputView(_))));
+    app.on_key(key('q'));
+    assert!(app.overlay.is_none());
+
+    // ex-commands for theme, style, status
+    app.ex_command("theme tokyo-night");
+    assert_eq!(app.ui_theme, crate::config::UiThemePreset::TokyoNight);
+    app.ex_command("style gutter");
+    assert_eq!(app.cell_style, crate::config::CellStyle::Gutter);
+    app.ex_command("status minimal");
+    assert_eq!(app.status_bar, crate::config::StatusBarMode::Minimal);
 }

@@ -7,7 +7,7 @@ use ratatui::{
 use ratatui_image::sliced::SlicedProtocol;
 use unicode_width::UnicodeWidthChar;
 
-use super::{GUTTER, max_output_rows};
+use super::max_output_rows;
 
 pub struct InlineImage {
     /// Line offset within the cell's block (source + outputs).
@@ -110,7 +110,7 @@ pub struct RowOrigin {
 }
 
 /// Logical lines soft-wrapped to a width: the screen rows.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Wrapped {
     /// Width this was wrapped for (0 = unwrapped).
     width: u16,
@@ -269,17 +269,18 @@ impl CellBlock {
         self.rendered = false;
     }
 
-    /// Re-wrap for body `width`: source rows lose the gutter's columns,
-    /// outputs use the full width. No-op when already wrapped for it.
-    pub(super) fn rewrap(&mut self, width: u16) {
+    /// Re-wrap for body `width`: source rows lose `src_chrome` columns,
+    /// outputs lose `out_chrome` columns. No-op when already wrapped for it.
+    pub(super) fn rewrap(&mut self, width: u16, src_chrome: u16, out_chrome: u16) {
         if !self.rendered {
             return;
         }
         if self.wrap.width != width || self.wrap.first_row.len() != self.lines.len() + 1 {
-            let src_w = if width == 0 { 0 } else { width.saturating_sub(GUTTER).max(1) };
+            let src_w = if width == 0 { 0 } else { width.saturating_sub(src_chrome).max(1) };
+            let out_w = if width == 0 { 0 } else { width.saturating_sub(out_chrome).max(1) };
             let (src, out) = self.lines.split_at(self.src_lines);
             let mut w = wrap_lines(src, src_w);
-            let o = wrap_lines(out, width);
+            let o = wrap_lines(out, out_w);
             let base_row = w.rows.len();
             w.first_row.pop(); // the source end sentinel == first output row
             w.first_row.extend(o.first_row.iter().map(|r| r + base_row));
@@ -303,7 +304,7 @@ impl CellBlock {
     }
 
     /// Displayed output rows (the viewport works in these).
-    pub(super) fn out_len(&self) -> usize {
+    pub fn out_len(&self) -> usize {
         self.rows.1
     }
 
@@ -331,10 +332,13 @@ impl CellBlock {
     /// Output window as displayed: (first row, rows shown, footer line?).
     pub(super) fn window(&self) -> (usize, usize, bool) {
         let len = self.out_len();
+        let cap = self.out_cap();
         if self.collapsed && len > 0 {
             (0, 0, true)
-        } else if len > self.out_cap() {
-            (self.win_start(), self.out_cap(), true)
+        } else if len > cap {
+            (self.win_start(), cap, true)
+        } else if len > 0 && self.rows.2 == 0 && crate::config::get().ui.fixed_output_window && cap > 0 {
+            (0, cap, false)
         } else {
             (0, len, false)
         }

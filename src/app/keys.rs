@@ -101,6 +101,103 @@ impl App {
                     }
                     scroll.is_some()
                 }
+                Overlay::OutputMenu(menu) => {
+                    const ITEMS: usize = 7;
+                    let mut action_idx = None;
+                    let mut close = false;
+                    match key.code {
+                        KeyCode::Char('j') | KeyCode::Down => {
+                            menu.selected = (menu.selected + 1) % ITEMS;
+                        }
+                        KeyCode::Char('k') | KeyCode::Up => {
+                            menu.selected = (menu.selected + ITEMS - 1) % ITEMS;
+                        }
+                        KeyCode::Enter => action_idx = Some(menu.selected),
+                        KeyCode::Char('v') => action_idx = Some(0),
+                        KeyCode::Char('o') => action_idx = Some(1),
+                        KeyCode::Char('Y') => action_idx = Some(2),
+                        KeyCode::Char('c') => action_idx = Some(3),
+                        KeyCode::Char('z') => action_idx = Some(4),
+                        KeyCode::Char('s') => action_idx = Some(5),
+                        KeyCode::Char('i') => action_idx = Some(6),
+                        KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('O') => {
+                            close = true;
+                        }
+                        _ => {}
+                    }
+                    let has_image = menu.has_image;
+                    if close {
+                        self.overlay = None;
+                    } else if let Some(idx) = action_idx {
+                        self.overlay = None;
+                        match idx {
+                            0 => self.open_output_view(),
+                            1 => {
+                                if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+                                    b.collapsed = !b.collapsed;
+                                }
+                            }
+                            2 => return self.yank_output(),
+                            3 => self.clear_outputs(self.selected..self.selected + 1),
+                            4 if has_image => {
+                                self.overlay = self
+                                    .notebook
+                                    .cells
+                                    .get(self.selected)
+                                    .and_then(|c| self.rendered.zoom_image(c, self.view.body))
+                                    .map(Overlay::Zoom);
+                            }
+                            4 | 6 if !has_image => {
+                                self.message = Some("no image output in this cell".into());
+                            }
+                            5 => self.save_output_text(),
+                            6 => self.save_output_image(),
+                            _ => {}
+                        }
+                    }
+                    return Action::None;
+                }
+                Overlay::OutputView(view) => {
+                    match key.code {
+                        KeyCode::Enter if view.typing => view.typing = false,
+                        KeyCode::Esc if view.typing || !view.filter.is_empty() => {
+                            view.typing = false;
+                            view.filter.clear();
+                        }
+                        KeyCode::Backspace if view.typing => {
+                            view.filter.pop();
+                        }
+                        KeyCode::Char(c) if view.typing && !ctrl => {
+                            view.filter.push(c);
+                            view.top = 0;
+                        }
+                        KeyCode::Char('/') => view.typing = true,
+                        KeyCode::Char('w') => {
+                            view.wrap ^= true;
+                            view.x = 0;
+                        }
+                        KeyCode::Char('h') | KeyCode::Left => {
+                            view.x = view.x.saturating_sub(LOG_HSTEP);
+                        }
+                        KeyCode::Char('l') | KeyCode::Right => view.x += LOG_HSTEP,
+                        KeyCode::Char('Y') => return self.yank_output(),
+                        KeyCode::Char('z') => {
+                            self.overlay = self
+                                .notebook
+                                .cells
+                                .get(self.selected)
+                                .and_then(|c| self.rendered.zoom_image(c, self.view.body))
+                                .map(Overlay::Zoom);
+                        }
+                        KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
+                        _ => {
+                            if let Some(d) = scroll {
+                                view.top = view.top.saturating_add_signed(d);
+                            }
+                        }
+                    }
+                    return Action::None;
+                }
                 Overlay::Help(help) => {
                     // `/`: type a filter; Enter keeps it, Esc drops it
                     match key.code {
@@ -325,6 +422,129 @@ impl App {
             ("delm" | "delmarks", letters) if !letters.is_empty() => {
                 self.marks.retain(|c, _| !letters.contains(*c));
             }
+            ("theme", arg) => {
+                use crate::config::UiThemePreset;
+                let preset = match arg {
+                    "auto" => Some(UiThemePreset::Auto),
+                    "catppuccin-mocha" | "catppuccin" => Some(UiThemePreset::CatppuccinMocha),
+                    "tokyo-night" | "tokyonight" => Some(UiThemePreset::TokyoNight),
+                    "gruvbox-dark" | "gruvbox" => Some(UiThemePreset::GruvboxDark),
+                    "nord" => Some(UiThemePreset::Nord),
+                    "minimal-dark" => Some(UiThemePreset::MinimalDark),
+                    "minimal-light" => Some(UiThemePreset::MinimalLight),
+                    _ => None,
+                };
+                match preset {
+                    Some(p) => {
+                        self.ui_theme = p;
+                        self.message = Some(format!("UI theme: {arg}"));
+                    }
+                    None => {
+                        self.message = Some(
+                            "themes: auto, catppuccin-mocha, tokyo-night, gruvbox-dark, nord, minimal-dark, minimal-light"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            ("style", arg) => {
+                use crate::config::CellStyle;
+                match arg {
+                    "bordered" => {
+                        self.cell_style = CellStyle::Bordered;
+                        self.message = Some("cell style: bordered".into());
+                    }
+                    "gutter" => {
+                        self.cell_style = CellStyle::Gutter;
+                        self.message = Some("cell style: gutter".into());
+                    }
+                    "" => {
+                        self.cell_style = match self.cell_style {
+                            CellStyle::Bordered => CellStyle::Gutter,
+                            CellStyle::Gutter => CellStyle::Bordered,
+                        };
+                        self.message = Some(format!(
+                            "cell style: {}",
+                            if self.cell_style == CellStyle::Bordered { "bordered" } else { "gutter" }
+                        ));
+                    }
+                    _ => self.message = Some("styles: bordered, gutter".into()),
+                }
+            }
+            ("border", arg) => {
+                use crate::config::BorderStyle;
+                match arg {
+                    "rounded" => {
+                        self.border_type = BorderStyle::Rounded;
+                        self.message = Some("border: rounded".into());
+                    }
+                    "plain" => {
+                        self.border_type = BorderStyle::Plain;
+                        self.message = Some("border: plain".into());
+                    }
+                    "double" => {
+                        self.border_type = BorderStyle::Double;
+                        self.message = Some("border: double".into());
+                    }
+                    "thick" => {
+                        self.border_type = BorderStyle::Thick;
+                        self.message = Some("border: thick".into());
+                    }
+                    _ => self.message = Some("borders: rounded, plain, double, thick".into()),
+                }
+            }
+            ("status", arg) => {
+                use crate::config::StatusBarMode;
+                match arg {
+                    "full" => {
+                        self.status_bar = StatusBarMode::Full;
+                        self.message = Some("status bar: full".into());
+                    }
+                    "minimal" => {
+                        self.status_bar = StatusBarMode::Minimal;
+                        self.message = Some("status bar: minimal".into());
+                    }
+                    "hidden" => {
+                        self.status_bar = StatusBarMode::Hidden;
+                        self.message = Some("status bar: hidden".into());
+                    }
+                    _ => self.message = Some("status modes: full, minimal, hidden".into()),
+                }
+            }
+            ("fullscreen" | "fs", "") => {
+                self.fullscreen = !self.fullscreen;
+                self.view.scroll = 0;
+                self.message = Some(if self.fullscreen {
+                    "fullscreen cell — zl toggles layout, zf or Esc exits".into()
+                } else {
+                    "exited fullscreen".into()
+                });
+            }
+            ("layout", arg) => {
+                use crate::config::FullscreenLayout;
+                match arg {
+                    "stacked" => self.fullscreen_layout = FullscreenLayout::Stacked,
+                    "split" => self.fullscreen_layout = FullscreenLayout::Split,
+                    "" => {
+                        self.fullscreen_layout = match self.fullscreen_layout {
+                            FullscreenLayout::Stacked => FullscreenLayout::Split,
+                            FullscreenLayout::Split => FullscreenLayout::Stacked,
+                        };
+                    }
+                    _ => {
+                        self.message = Some("layouts: stacked, split".into());
+                        return;
+                    }
+                }
+                self.message = Some(match self.fullscreen_layout {
+                    FullscreenLayout::Stacked => "fullscreen layout: stacked".into(),
+                    FullscreenLayout::Split => "fullscreen layout: split".into(),
+                });
+            }
+            ("output", "") => self.open_output_menu(),
+            ("ln" | "number" | "linenumbers", "") => self.toggle_line_numbers(),
+            ("images", "") => self.toggle_render_images(),
+            ("saveimage" | "saveimg", "") => self.save_output_image(),
             ("q" | "q!", "") if editing => self.leave_editor(force),
             ("q", "") => self.quit(),
             ("q!" | "qa!", "") => self.discard_quit(),
@@ -513,6 +733,26 @@ impl App {
             (Some('z'), KeyCode::Char('t')) => self.view.align = Some(Align::Top),
             (Some('z'), KeyCode::Char('z')) => self.view.align = Some(Align::Middle),
             (Some('z'), KeyCode::Char('b')) => self.view.align = Some(Align::Bottom),
+            (Some('z'), KeyCode::Char('f')) => {
+                self.fullscreen = !self.fullscreen;
+                self.view.scroll = 0;
+                self.message = Some(if self.fullscreen {
+                    "fullscreen cell — zl toggles layout, zf or Esc exits".into()
+                } else {
+                    "exited fullscreen".into()
+                });
+            }
+            (Some('z'), KeyCode::Char('l')) => {
+                use crate::config::FullscreenLayout;
+                self.fullscreen_layout = match self.fullscreen_layout {
+                    FullscreenLayout::Stacked => FullscreenLayout::Split,
+                    FullscreenLayout::Split => FullscreenLayout::Stacked,
+                };
+                self.message = Some(match self.fullscreen_layout {
+                    FullscreenLayout::Stacked => "fullscreen layout: stacked".into(),
+                    FullscreenLayout::Split => "fullscreen layout: split".into(),
+                });
+            }
             (Some('z'), KeyCode::Char('i')) => {
                 self.overlay = self
                     .notebook
@@ -529,11 +769,26 @@ impl App {
                 self.mark_jump();
                 self.selected = count.map_or(0, |c| c.saturating_sub(1).min(last)) // 5gg like 5G
             }
+            (Some('g'), KeyCode::Char('l')) => self.toggle_line_numbers(),
+            (Some('g'), KeyCode::Char('i')) => self.toggle_render_images(),
             (Some(_), _) => {}
             (None, KeyCode::Char(c)) if c.is_ascii_digit() => {
                 self.count = Some(count.unwrap_or(0) * 10 + (c as usize - '0' as usize));
             }
             (None, code) => match code {
+                KeyCode::F(11) => {
+                    self.fullscreen = !self.fullscreen;
+                    self.view.scroll = 0;
+                    self.message = Some(if self.fullscreen {
+                        "fullscreen cell — zl toggles layout, zf or Esc exits".into()
+                    } else {
+                        "exited fullscreen".into()
+                    });
+                }
+                KeyCode::Esc if self.fullscreen => {
+                    self.fullscreen = false;
+                    self.message = Some("exited fullscreen".into());
+                }
                 KeyCode::Char('q') => self.quit(),
                 KeyCode::Char(':') => {
                     self.prompt = Some(Prompt::new(PromptKind::Command, String::new()))
@@ -666,6 +921,7 @@ impl App {
                 }
                 KeyCode::Char('R') => self.confirm = Some(Confirm::Restart),
                 KeyCode::Char('?') => self.overlay = Some(Overlay::Help(Help::default())),
+                KeyCode::Char('O') => self.open_output_menu(),
                 KeyCode::Char('L') => self.overlay = Some(Overlay::Logs(Logs::default())),
                 KeyCode::Char('D') => {
                     let text = self.debug_report();
@@ -690,5 +946,106 @@ impl App {
             },
         }
         Action::None
+    }
+
+    fn toggle_line_numbers(&mut self) {
+        self.show_line_numbers = !self.show_line_numbers;
+        self.message = Some(if self.show_line_numbers {
+            "line numbers on".into()
+        } else {
+            "line numbers off".into()
+        });
+    }
+
+    fn toggle_render_images(&mut self) {
+        self.render_images = !self.render_images;
+        self.message = Some(if self.render_images {
+            "image rendering on".into()
+        } else {
+            "image rendering off".into()
+        });
+    }
+
+    pub(super) fn open_output_menu(&mut self) {
+        let Some(cell) = self.notebook.cells.get(self.selected) else { return };
+        let block = self.rendered.blocks.get(self.selected);
+        let has_image = cell.outputs.iter().flatten().any(|o| {
+            o.get("data")
+                .and_then(|d| {
+                    d.get("image/png")
+                        .or_else(|| d.get("image/jpeg"))
+                        .or_else(|| d.get("image/gif"))
+                        .or_else(|| d.get("image/svg+xml"))
+                })
+                .is_some()
+        });
+        self.overlay = Some(Overlay::OutputMenu(OutputMenu {
+            selected: 0,
+            has_image,
+            collapsed: block.is_some_and(|b| b.collapsed),
+            out_lines: block.map_or(0, |b| b.out_len()),
+        }));
+    }
+
+    pub(super) fn open_output_view(&mut self) {
+        self.overlay = Some(Overlay::OutputView(OutputView {
+            top: 0,
+            x: 0,
+            wrap: crate::config::get().ui.output_wrap,
+            filter: String::new(),
+            typing: false,
+        }));
+    }
+
+    fn save_output_text(&mut self) {
+        let text = self.output_text(self.selected);
+        if text.is_empty() {
+            self.message = Some("no text output to save".into());
+            return;
+        }
+        let dir = self.path.parent().filter(|p| !p.as_os_str().is_empty());
+        let name = format!("jotter-output-cell-{}.txt", self.selected + 1);
+        let dest = dir.map_or_else(|| PathBuf::from(&name), |d| d.join(&name));
+        match std::fs::write(&dest, text) {
+            Ok(()) => self.message = Some(format!("output saved to {}", dest.display())),
+            Err(e) => self.message = Some(format!("save output failed: {e}")),
+        }
+    }
+
+    fn save_output_image(&mut self) {
+        use base64::Engine;
+        let Some(cell) = self.notebook.cells.get(self.selected) else { return };
+        let found = cell.outputs.iter().flatten().find_map(|o| {
+            let data = o.get("data")?;
+            for (mime, ext) in [
+                ("image/png", "png"),
+                ("image/jpeg", "jpg"),
+                ("image/gif", "gif"),
+            ] {
+                if let Some(v) = data.get(mime) {
+                    let b64: String =
+                        crate::notebook::join_multiline(v).split_whitespace().collect();
+                    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+                    return Some((ext, bytes));
+                }
+            }
+            if let Some(v) = data.get("image/svg+xml") {
+                return Some(("svg", crate::notebook::join_multiline(v).into_bytes()));
+            }
+            None
+        });
+        let Some((ext, bytes)) = found else {
+            self.message = Some("no image output in this cell".into());
+            return;
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let dest = std::env::temp_dir()
+            .join(format!("jotter-cell-{}-{ts}.{ext}", self.selected + 1));
+        match std::fs::write(&dest, bytes) {
+            Ok(()) => self.message = Some(format!("image saved to {}", dest.display())),
+            Err(e) => self.message = Some(format!("save image failed: {e}")),
+        }
     }
 }

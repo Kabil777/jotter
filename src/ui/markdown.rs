@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use super::{
     OUTPUT_STYLE,
     block::InlineImage,
-    cache::{Rendered, b64_bytes, bytes_px},
+    cache::{Rendered, b64_bytes},
 };
 
 impl Rendered {
@@ -44,8 +44,14 @@ impl Rendered {
                 if t.starts_with("```") {
                     let lang = if lang.is_empty() { self.lang.as_str() } else { lang.as_str() };
                     let body = if est { Self::plain(buf) } else { self.highlight(buf, lang) };
-                    src_map.extend(i - body.len()..i); // fence body maps 1:1
-                    lines.extend(body);
+                    let bar = Style::new().fg(Color::DarkGray);
+                    let mut rendered = Vec::with_capacity(body.len());
+                    for mut row in body {
+                        row.spans.insert(0, Span::styled("│ ", bar));
+                        rendered.push(row);
+                    }
+                    src_map.extend(i - rendered.len()..i); // fence body maps 1:1
+                    lines.extend(rendered);
                     fence = None;
                 } else {
                     buf.push_str(raw);
@@ -100,18 +106,30 @@ impl Rendered {
                 pad(&mut src_map, lines.len(), i);
                 continue;
             }
+            if t == "---" || t == "***" || t == "___" {
+                lines.push(Line::styled(
+                    "────────────────────────────────",
+                    Style::new().fg(Color::DarkGray),
+                ));
+                src_map.push(i);
+                continue;
+            }
+            if let Some(quote) = t.strip_prefix("> ").or_else(|| (t == ">").then_some("")) {
+                let mut line = self.md_line(quote, lines.len(), &mut images, est);
+                line.spans.insert(0, Span::styled("▎ ", Style::new().fg(Color::DarkGray)));
+                lines.push(line.style(Style::new().add_modifier(Modifier::ITALIC)));
+                src_map.push(i);
+                continue;
+            }
             if t.starts_with('#') {
                 let level = t.chars().take_while(|c| *c == '#').count();
                 let text = t.trim_start_matches('#').trim_start();
                 let color = match level {
-                    1 => Color::Green,
-                    2 => Color::Cyan,
-                    _ => Color::Blue,
+                    1 => Color::Cyan,
+                    2 => Color::Blue,
+                    _ => Color::Magenta,
                 };
-                let mut style = Style::new().fg(color).add_modifier(Modifier::BOLD);
-                if level == 1 {
-                    style = style.add_modifier(Modifier::UNDERLINED);
-                }
+                let style = Style::new().fg(color).add_modifier(Modifier::BOLD);
                 // inline spans ($math$, `code`, links) work in headings too;
                 // the line style colours whatever spans leave unstyled
                 let line = self.md_line(text, lines.len(), &mut images, est);
@@ -139,15 +157,19 @@ impl Rendered {
     /// Load a markdown image: `attachment:name` from the cell's attachments,
     /// otherwise a path relative to the notebook directory. No network.
     fn md_image(&self, src: &str, attachments: Option<&Value>, est: bool) -> Option<InlineImage> {
+        if !self.render_images {
+            return None;
+        }
         self.picker.as_ref()?;
         if let Some(name) = src.strip_prefix("attachment:") {
             for v in attachments?.get(name)?.as_object()?.values() {
-                let Some(bytes) = b64_bytes(v) else { continue };
                 if est {
-                    if let Some(px) = bytes_px(&bytes) {
+                    if let Some(px) = super::cache::b64_head_px(v) {
                         return self.sized(px, false);
                     }
-                } else if let Ok(img) = image::load_from_memory(&bytes) {
+                } else if let Some(bytes) = b64_bytes(v)
+                    && let Ok(img) = image::load_from_memory(&bytes)
+                {
                     return self.image_entry(img, false);
                 }
             }
@@ -191,18 +213,34 @@ impl Rendered {
         let mut col = 0usize; // display column (unicode width)
         let mut text = String::new();
         let raw = &raw.replace('\t', "    "); // rendered prose: tabs as spaces
-        let rest = match raw
+        let rest = if let Some(r) = raw.trim_start().strip_prefix("- [ ] ") {
+            let indent = raw.len() - raw.trim_start().len();
+            text.push_str(&" ".repeat(indent));
+            text.push_str("☐ ");
+            r
+        } else if let Some(r) = raw
             .trim_start()
-            .strip_prefix("- ")
-            .or_else(|| raw.trim_start().strip_prefix("* "))
+            .strip_prefix("- [x] ")
+            .or_else(|| raw.trim_start().strip_prefix("- [X] "))
         {
-            Some(rest) => {
-                let indent = raw.len() - raw.trim_start().len();
-                text.push_str(&" ".repeat(indent));
-                text.push_str("• ");
-                rest
+            let indent = raw.len() - raw.trim_start().len();
+            text.push_str(&" ".repeat(indent));
+            text.push_str("☑ ");
+            r
+        } else {
+            match raw
+                .trim_start()
+                .strip_prefix("- ")
+                .or_else(|| raw.trim_start().strip_prefix("* "))
+            {
+                Some(rest) => {
+                    let indent = raw.len() - raw.trim_start().len();
+                    text.push_str(&" ".repeat(indent));
+                    text.push_str("• ");
+                    rest
+                }
+                None => raw,
             }
-            None => raw,
         };
         let flush = |text: &mut String, spans: &mut Vec<Span<'static>>, col: &mut usize| {
             if !text.is_empty() {
@@ -243,7 +281,7 @@ impl Rendered {
                     }
                     let inner = inner.trim().to_string();
                     flush(&mut text, &mut spans, &mut col);
-                    if is_math {
+                    if is_math && self.render_images {
                         let entry = if est {
                             let guess = crate::latex::to_unicode_approx(&inner).width();
                             self.sized_math(guess, 1)

@@ -393,9 +393,9 @@ impl App {
     /// `Y`: the selected cell's output text (streams, text/plain results
     /// that aren't images, tracebacks; colours stripped) onto the system
     /// clipboard.
-    pub(super) fn yank_output(&mut self) -> Action {
-        let outputs = self.notebook.cells.get(self.selected).and_then(|c| c.outputs.as_ref());
-        let text = (outputs.into_iter().flatten())
+    pub(super) fn output_text(&self, idx: usize) -> String {
+        let outputs = self.notebook.cells.get(idx).and_then(|c| c.outputs.as_ref());
+        (outputs.into_iter().flatten())
             .map(|o| {
                 let raw = match &o["traceback"] {
                     Value::Array(tb) => {
@@ -417,7 +417,11 @@ impl App {
             })
             .filter(|t| !t.is_empty())
             .collect::<Vec<_>>()
-            .join("\n");
+            .join("\n")
+    }
+
+    pub(super) fn yank_output(&mut self) -> Action {
+        let text = self.output_text(self.selected);
         if text.is_empty() {
             self.message = Some("no text output in this cell".into());
             return Action::None;
