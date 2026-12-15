@@ -23,6 +23,7 @@ mod block;
 mod cache;
 mod markdown;
 mod overlays;
+mod prepare;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +35,7 @@ use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_pager,
     draw_signature, draw_stdin,
 };
+pub use prepare::{Prepared, Preparer};
 
 const OUTPUT_STYLE: Style = Style::new().fg(Color::Gray);
 const ERROR_STYLE: Style = Style::new().fg(Color::Red);

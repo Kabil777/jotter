@@ -269,6 +269,37 @@ fn a_width_change_refits_images() {
     assert!(r.blocks[0].rendered);
 }
 
+/// The image a worker thread prepared for a display update is the one its
+/// cell renders with, unless it was made for another width.
+#[test]
+fn a_prepared_image_is_used_for_its_update() {
+    let output = serde_json::json!({
+        "output_type": "display_data", "data": {"image/png": PNG}, "metadata": {},
+    });
+    let cell: Cell = serde_json::from_value(serde_json::json!({
+        "cell_type": "code", "source": "", "metadata": {}, "outputs": [output],
+    }))
+    .unwrap();
+    let nb = Notebook { cells: vec![], extra: serde_json::Map::new(), header: None };
+    let mut picker = Picker::from_fontsize(FontSize::new(8, 16));
+    picker.set_protocol_type(ratatui_image::picker::ProtocolType::Kitty);
+    let mut r = Rendered::build(&nb, Some(picker.clone()), Default::default());
+    r.width = 100;
+    let id = |image: &InlineImage| image.kitty.as_ref().unwrap().id;
+    let offer = |r: &Rendered, width| {
+        let image = cache::Fit { picker: &picker, width }.output_image(&output, false).unwrap();
+        let made = id(&image);
+        let data = output["data"].clone();
+        *r.ready.lock().unwrap() = Some(prepare::Ready { data, width, font: (8, 16), image });
+        made
+    };
+    let made = offer(&r, 100);
+    assert_eq!(id(&r.render_cell(&cell, false, false).images[0]), made);
+    assert!(r.ready.lock().unwrap().is_none(), "taken");
+    let made = offer(&r, 60);
+    assert_ne!(id(&r.render_cell(&cell, false, false).images[0]), made, "made for another width");
+}
+
 #[test]
 fn all_inline_math_becomes_images() {
     let cell: Cell = serde_json::from_value(serde_json::json!({

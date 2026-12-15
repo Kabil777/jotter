@@ -257,6 +257,9 @@ async fn run(
     let mut sighup = signal(SignalKind::hangup())?;
     let mut sigint = signal(SignalKind::interrupt())?;
     let mut cursor_mode: Option<nvim::ModeKind> = None;
+    // display updates get their images on worker threads (ui::Preparer)
+    let (prepared_tx, mut prepared) = mpsc::unbounded_channel();
+    let mut preparer = ui::Preparer::start(prepared_tx);
     // Autosave sidecar tick; writes only when something changed since last time.
     let mut autosave =
         tokio::time::interval(std::time::Duration::from_secs(config::get().autosave_secs.max(1)));
@@ -339,7 +342,28 @@ async fn run(
                     queue_kernel_event(&mut queued, event);
                 }
                 for event in queued {
-                    app.apply_kernel_event(event);
+                    match (event, app.rendered.fit_owned()) {
+                        (kernel::Event::UpdateDisplay { display_id, output }, Some((picker, width))) => {
+                            preparer.submit(display_id, output, picker, width);
+                        }
+                        (event, _) => app.apply_kernel_event(event),
+                    }
+                }
+            }
+            Some(first) = prepared.recv() => {
+                // several at once: the newest of each display is shown, the
+                // others were prepared for nothing
+                let mut newest: Vec<ui::Prepared> = Vec::new();
+                let mut next = Some(first);
+                while let Some(update) = next {
+                    if preparer.accept(&update) {
+                        newest.retain(|u| u.display_id != update.display_id);
+                        newest.push(update);
+                    }
+                    next = prepared.try_recv().ok();
+                }
+                for update in newest {
+                    app.apply_prepared(update);
                 }
             }
             // terminal closed / killed: keep the work, restore the terminal,
