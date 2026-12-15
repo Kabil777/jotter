@@ -38,9 +38,11 @@ def encode [raw: string, out: string, name: string] {
     ^ffmpeg -loglevel error -y -i $raw -c:v libvpx-vp9 -crf 38 -b:v 0 -row-mt 1 -pix_fmt yuv420p -an $"($base).webm"
     ^ffmpeg -loglevel error -y -i $raw -c:v libx264 -crf 26 -preset slow -pix_fmt yuv420p -movflags +faststart -an $"($base).mp4"
     ^ffmpeg -loglevel error -y -sseof -0.1 -i $raw -frames:v 1 -c:v libwebp -quality 90 $"($base).webp"
-    # GitHub READMEs can't autoplay video: the hero also becomes a GIF
+    # GitHub READMEs can't autoplay video: the hero also becomes a GIF, as wide
+    # as the README shows it (720 px) and at the capture's 30 frames a second
+    # (GIF delays are whole 1/100 s: 3 and 4 by turns)
     if $name == "hero" {
-        ^ffmpeg -loglevel error -y -i $raw -vf "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none" $"($base).gif"
+        ^ffmpeg -loglevel error -y -i $raw -vf "fps=30,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none" $"($base).gif"
     }
 }
 
