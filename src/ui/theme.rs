@@ -122,9 +122,9 @@ impl UiTheme {
                 kernel_none: Color::Rgb(0x56, 0x5f, 0x89),
             },
             UiThemePreset::GruvboxDark => Self {
-                accent: Color::Rgb(0x83, 0xa5, 0x98),
-                border: Color::Rgb(0x50, 0x49, 0x45),
-                border_active: Color::Rgb(0xfe, 0x80, 0x19),
+                accent: Color::Rgb(0xd3, 0x86, 0x9b),
+                border: Color::Rgb(0xb1, 0x62, 0x86),
+                border_active: Color::Rgb(0xd3, 0x86, 0x9b),
                 border_visual: Color::Rgb(0xd3, 0x86, 0x9b),
                 code: Color::Rgb(0x83, 0xa5, 0x98),
                 markdown: Color::Rgb(0xd3, 0x86, 0x9b),

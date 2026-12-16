@@ -31,11 +31,11 @@ pub use theme::UiTheme;
 
 use block::{Wrapped, wrap_lines};
 pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit, tmux_wrap};
-pub use cache::{Rendered, is_latex_raw, notebook_language};
+pub use cache::{Rendered, is_latex_raw, notebook_language, output_image_bytes, output_image_mime};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
-    centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_output_menu,
-    draw_output_view, draw_pager, draw_signature, draw_stdin,
+    centered, draw_completion, draw_debug, draw_help, draw_image_popup, draw_kernels, draw_logs,
+    draw_output_menu, draw_output_view, draw_pager, draw_signature, draw_stdin,
 };
 
 const OUTPUT_STYLE: Style = Style::new().fg(Color::Gray);
@@ -97,16 +97,19 @@ fn prepend_line_number(
     row: &mut Line<'static>,
     o: block::RowOrigin,
     ln_w: usize,
+    active_line: Option<usize>,
     theme: &UiTheme,
 ) {
     if ln_w == 0 {
         return;
     }
     let span = if o.col == 0 {
-        Span::styled(
-            format!("{:>w$}   ", o.line + 1, w = ln_w - 3),
-            Style::new().fg(theme.muted),
-        )
+        let style = if active_line == Some(o.line) {
+            Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(theme.muted)
+        };
+        Span::styled(format!("{:>w$}   ", o.line + 1, w = ln_w - 3), style)
     } else {
         Span::raw(" ".repeat(ln_w))
     };
@@ -486,6 +489,7 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         output_chrome_w(app.cell_style, pad)
     };
     app.rendered.set_render_images(app.render_images);
+    app.rendered.set_image_popup(app.image_popup);
     app.rendered.set_viewport_height(body.height);
     app.rendered.set_chrome(src_chrome, out_chrome);
     if app.fullscreen {
@@ -791,7 +795,8 @@ fn paint_cells(
                 };
                 let mut row = wrap.rows[b].clone();
                 if cell.cell_type == "code" {
-                    prepend_line_number(&mut row, o, ln_w, theme);
+                    let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                    prepend_line_number(&mut row, o, ln_w, active_line, theme);
                 }
                 (wrap_card_row(row, inner_w, pad, vbar, bstyle), kind)
             } else if has_out && local == div_row {
@@ -877,7 +882,8 @@ fn paint_cells(
                 };
                 let mut row = wrap.rows[b].clone();
                 if cell.cell_type == "code" {
-                    prepend_line_number(&mut row, o, ln_w, theme);
+                    let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                    prepend_line_number(&mut row, o, ln_w, active_line, theme);
                 }
                 row.spans.insert(0, gutter_span(cell, pick(ci), theme));
                 (row, kind)
@@ -938,7 +944,7 @@ fn paint_cells(
     // overlay owns the screen.
     let left = chrome_left(app.cell_style, crate::config::get().ui.cell_padding);
     let out_left = if bordered { left } else { GUTTER };
-    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
+    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_) | Overlay::ImagePopup(_)));
     for (i, block) in app
         .rendered
         .blocks
@@ -1066,7 +1072,8 @@ fn paint_fullscreen_stacked(
             hit.push(Hit { cell: ci, kind });
             let mut row = src_wrap.rows[idx].clone();
             if cell.cell_type == "code" {
-                prepend_line_number(&mut row, o, lay.ln_w as usize, theme);
+                let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                prepend_line_number(&mut row, o, lay.ln_w as usize, active_line, theme);
             }
             s_lines.push(wrap_card_row(row, s_inner_w, pad, vbar, bstyle));
         } else {
@@ -1126,7 +1133,7 @@ fn paint_fullscreen_stacked(
     frame.render_widget(Paragraph::new(Text::from(o_lines)), out_area);
 
     // Output images in bottom 20% pane
-    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
+    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_) | Overlay::ImagePopup(_)));
     if !zoomed && !block.collapsed && o_rows > 0 {
         let img_area = Rect {
             x: out_area.x,
@@ -1213,7 +1220,8 @@ fn paint_split_cell(
             hit.push(Hit { cell: ci, kind });
             let mut row = src_wrap.rows[idx].clone();
             if cell.cell_type == "code" {
-                prepend_line_number(&mut row, o, lay.ln_w as usize, theme);
+                let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                prepend_line_number(&mut row, o, lay.ln_w as usize, active_line, theme);
             }
             l_lines.push(wrap_card_row(row, l_inner_w, pad, vbar, bstyle));
         } else {
@@ -1272,7 +1280,7 @@ fn paint_split_cell(
     frame.render_widget(Paragraph::new(Text::from(r_lines)), right);
 
     // Output images in right pane
-    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
+    let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_) | Overlay::ImagePopup(_)));
     if !zoomed && !block.collapsed && r_rows > 0 {
         let out_area = Rect {
             x: right.x,
@@ -1502,6 +1510,9 @@ fn paint_overlays(
             if let Some(block) = app.rendered.blocks.get(app.selected) {
                 draw_output_view(frame, view, app.selected, block, theme);
             }
+        }
+        Some(Overlay::ImagePopup(popup)) => {
+            draw_image_popup(frame, popup, &app.rendered, theme);
         }
         // centered, any key closes
         Some(Overlay::Zoom(proto)) => {
