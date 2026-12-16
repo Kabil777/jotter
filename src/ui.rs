@@ -124,7 +124,7 @@ pub fn source_chrome_w(style: crate::config::CellStyle, pad: u16) -> u16 {
 /// Horizontal chrome columns removed from `body.width` for output lines.
 pub fn output_chrome_w(style: crate::config::CellStyle, pad: u16) -> u16 {
     match style {
-        crate::config::CellStyle::Gutter => 0,
+        crate::config::CellStyle::Gutter => GUTTER,
         crate::config::CellStyle::Bordered => 2 * (1 + pad),
     }
 }
@@ -375,12 +375,6 @@ struct CellView {
     footer: bool,
 }
 
-impl CellView {
-    fn body(&self) -> usize {
-        self.src + self.win_rows + self.footer as usize
-    }
-}
-
 /// Where everything goes this frame: `layout` decides, the paint only reads.
 struct FrameLayout {
     body: Rect,
@@ -513,13 +507,21 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
             let line_count = ed.line_count().max(1);
             let visual = ed.visual();
             let wrap_w = layout_w.saturating_sub(src_chrome).max(1);
-            let hit = app.rendered.editor_cache.as_ref().is_some_and(
-                |(s, l, lc, v, w, _)| {
-                    *s == editor_src && *l == lang && *lc == line_count && *v == visual && *w == wrap_w
-                },
-            );
-            if !hit {
-                let mut logical = app.rendered.highlight(&editor_src, &lang);
+            let ready = app.rendered.is_syntax_ready(&lang);
+            let hit = ready
+                && app.rendered.editor_cache.as_ref().is_some_and(
+                    |(s, l, lc, v, w, _)| {
+                        *s == editor_src && *l == lang && *lc == line_count && *v == visual && *w == wrap_w
+                    },
+                );
+            if hit {
+                app.rendered.editor_cache.as_ref().unwrap().5.clone()
+            } else {
+                let mut logical = if ready {
+                    app.rendered.highlight(&editor_src, &lang)
+                } else {
+                    Rendered::plain(&editor_src)
+                };
                 logical.resize(line_count, Line::raw(""));
                 if let Some((kind, anchor, cursor)) = visual {
                     for (row, l) in logical.iter_mut().enumerate() {
@@ -530,13 +532,12 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                     }
                 }
                 let wrapped = wrap_lines(&logical, wrap_w);
-                app.rendered.editor_cache =
-                    Some((editor_src.clone(), lang, line_count, visual, wrap_w, wrapped));
+                if ready {
+                    app.rendered.editor_cache =
+                        Some((editor_src.clone(), lang, line_count, visual, wrap_w, wrapped.clone()));
+                }
+                wrapped
             }
-            // Take ownership for this frame? No, clone lines/origin or swap:
-            // Actually, swap out of cache if we want 0-copy, or clone small Vec.
-            // Cloning a single cell's Wrapped is fast, and avoids re-highlighting!
-            app.rendered.editor_cache.as_ref().unwrap().5.clone()
         }
         _ => Wrapped::default(),
     };
@@ -600,7 +601,8 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                     let has_out = (v.win_rows > 0 || v.footer) as usize;
                     1 + 2 * vpad + v.src + has_out + v.win_rows + v.footer as usize + 1 + gap
                 } else {
-                    1 + v.body() + 1
+                    let has_out = (v.win_rows > 0 || v.footer) as usize;
+                    1 + v.src + has_out + v.win_rows + v.footer as usize + has_out + 1
                 }
             })
             .collect();
@@ -834,61 +836,90 @@ fn paint_cells(
             } else {
                 (Line::raw(""), HitKind::Other)
             }
-        } else if local == 0 {
-            (
-                header_line(
-                    cell,
-                    pick(ci),
-                    run,
-                    editing,
-                    block.elapsed,
-                    marks_str,
-                    body.width,
-                    theme,
-                ),
-                HitKind::Other,
-            )
-        } else if local <= v.src {
-            let b = local - 1;
-            let wrap = if editing { &lay.editor_wrap } else { &block.wrap };
-            let o = wrap.origin[b];
-            let kind = if editing || (cell.cell_type != "markdown" && !is_latex_raw(cell)) {
-                HitKind::Source { line: o.line, col: o.col }
-            } else if let Some(&s) = block.src_map.get(o.line) {
-                // rendered markdown row -> raw source line
-                HitKind::Source { line: s, col: 0 }
-            } else {
-                HitKind::Other // latex raw: no per-row mapping
-            };
-            let mut row = wrap.rows[b].clone();
-            if cell.cell_type == "code" {
-                prepend_line_number(&mut row, o, ln_w, theme);
-            }
-            row.spans.insert(0, gutter_span(cell, pick(ci), theme));
-            (row, kind)
-        } else if local <= v.src + v.win_rows {
-            let out_row = v.win_start + (local - 1 - v.src);
-            let out_line = block
-                .wrap
-                .rows
-                .get(block.src_rows() + out_row)
-                .cloned()
-                .unwrap_or_default();
-            (out_line, HitKind::Output)
-        } else if v.footer && local == 1 + v.src + v.win_rows {
-            let label = if block.collapsed {
-                format!("··· {} output lines hidden (o) ···", v.out_len)
-            } else {
-                format!(
-                    "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
-                    v.win_start + 1,
-                    v.win_start + v.win_rows,
-                    v.out_len
-                )
-            };
-            (Line::styled(label, Style::new().fg(theme.muted)), HitKind::Output)
         } else {
-            (Line::raw(""), HitKind::Other) // separator
+            let has_out = v.win_rows > 0 || v.footer;
+            let out_div = 1 + v.src;
+            let out_start = out_div + has_out as usize;
+            let out_foot = out_start + v.win_rows;
+            let out_bot = out_foot + v.footer as usize;
+            let bstyle = Style::new().fg(theme.border);
+            if local == 0 {
+                (
+                    header_line(
+                        cell,
+                        pick(ci),
+                        run,
+                        editing,
+                        block.elapsed,
+                        marks_str,
+                        body.width,
+                        theme,
+                    ),
+                    HitKind::Other,
+                )
+            } else if local <= v.src {
+                let b = local - 1;
+                let wrap = if editing { &lay.editor_wrap } else { &block.wrap };
+                let o = wrap.origin[b];
+                let kind = if editing || (cell.cell_type != "markdown" && !is_latex_raw(cell)) {
+                    HitKind::Source { line: o.line, col: o.col }
+                } else if let Some(&s) = block.src_map.get(o.line) {
+                    // rendered markdown row -> raw source line
+                    HitKind::Source { line: s, col: 0 }
+                } else {
+                    HitKind::Other // latex raw: no per-row mapping
+                };
+                let mut row = wrap.rows[b].clone();
+                if cell.cell_type == "code" {
+                    prepend_line_number(&mut row, o, ln_w, theme);
+                }
+                row.spans.insert(0, gutter_span(cell, pick(ci), theme));
+                (row, kind)
+            } else if has_out && local == out_div {
+                let label = " output ";
+                let fill = (body.width as usize).saturating_sub(2 + label.len());
+                (
+                    Line::from(vec![
+                        Span::styled("├─", bstyle),
+                        Span::styled(label, Style::new().fg(theme.muted)),
+                        Span::styled("─".repeat(fill), bstyle),
+                    ]),
+                    HitKind::Output,
+                )
+            } else if has_out && local < out_foot {
+                let out_row = v.win_start + (local - out_start);
+                let mut out_line = block
+                    .wrap
+                    .rows
+                    .get(block.src_rows() + out_row)
+                    .cloned()
+                    .unwrap_or_default();
+                out_line.spans.insert(0, Span::styled("│ ", bstyle));
+                (out_line, HitKind::Output)
+            } else if has_out && v.footer && local == out_foot {
+                let label = if block.collapsed {
+                    format!("··· {} output lines hidden (o) ···", v.out_len)
+                } else {
+                    format!(
+                        "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
+                        v.win_start + 1,
+                        v.win_start + v.win_rows,
+                        v.out_len
+                    )
+                };
+                (
+                    Line::from(vec![
+                        Span::styled("│ ", bstyle),
+                        Span::styled(label, Style::new().fg(theme.muted)),
+                    ]),
+                    HitKind::Output,
+                )
+            } else if has_out && local == out_bot {
+                let fill = (body.width as usize).saturating_sub(1);
+                (Line::styled(format!("└{}", "─".repeat(fill)), bstyle), HitKind::Output)
+            } else {
+                (Line::raw(""), HitKind::Other) // separator
+            }
         };
         lines.push(line);
         hit.push(Hit { cell: ci, kind });
@@ -900,7 +931,7 @@ fn paint_cells(
     // only row-offset placeholders move on scroll. Skipped while the zoom
     // overlay owns the screen.
     let left = chrome_left(app.cell_style, crate::config::get().ui.cell_padding);
-    let out_left = if bordered { left } else { 0 };
+    let out_left = if bordered { left } else { GUTTER };
     let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_)));
     for (i, block) in app
         .rendered
@@ -938,7 +969,7 @@ fn paint_cells(
                 if ol + img.rows as usize <= v.win_start || ol >= v.win_start + v.win_rows {
                     continue;
                 }
-                let out_offset = 1 + 2 * vpad + v.src + bordered as usize;
+                let out_offset = 1 + 2 * vpad + v.src + 1;
                 let wtop = lay.starts[i] as isize + out_offset as isize - app.view.scroll as isize;
                 let y0 = wtop.max(0);
                 let y1 = (wtop + v.win_rows as isize).min(body.height as isize);
