@@ -151,7 +151,20 @@ fn card_border_style(_cell: &Cell, pick: Pick, theme: &UiTheme) -> Style {
         Pick::Off => theme.border,
     };
     let s = Style::new().fg(color);
-    if pick != Pick::Off { s.add_modifier(Modifier::BOLD) } else { s }
+    if pick != Pick::Off {
+        s.add_modifier(Modifier::BOLD)
+    } else {
+        s.add_modifier(Modifier::DIM)
+    }
+}
+
+fn dim_if_inactive(mut line: Line<'static>, pick: Pick) -> Line<'static> {
+    if pick == Pick::Off {
+        for s in &mut line.spans {
+            s.style = s.style.add_modifier(Modifier::DIM);
+        }
+    }
+    line
 }
 
 fn cell_label(cell: &Cell, run: Option<bool>) -> String {
@@ -187,6 +200,8 @@ fn card_top_line(
     let mut label_style = Style::new().fg(accent).add_modifier(Modifier::BOLD);
     if pick != Pick::Off {
         label_style = label_style.add_modifier(Modifier::REVERSED);
+    } else {
+        label_style = label_style.add_modifier(Modifier::DIM);
     }
     let label = cell_label(cell, run);
     let mut spans = vec![
@@ -330,8 +345,14 @@ fn header_line(
     let mut label_style = Style::new().fg(color).add_modifier(Modifier::BOLD);
     if pick != Pick::Off {
         label_style = label_style.add_modifier(Modifier::REVERSED);
+    } else {
+        label_style = label_style.add_modifier(Modifier::DIM);
     }
-    let rule = if pick != Pick::Off { Style::new().fg(color) } else { Style::new().fg(theme.border) };
+    let rule = if pick != Pick::Off {
+        Style::new().fg(color)
+    } else {
+        Style::new().fg(theme.border).add_modifier(Modifier::DIM)
+    };
     let mut spans = vec![
         gutter_span(cell, pick, theme),
         Span::styled(format!(" {label} "), label_style),
@@ -798,7 +819,7 @@ fn paint_cells(
                     let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
                     prepend_line_number(&mut row, o, ln_w, active_line, theme);
                 }
-                (wrap_card_row(row, inner_w, pad, vbar, bstyle), kind)
+                (wrap_card_row(dim_if_inactive(row, pick(ci)), inner_w, pad, vbar, bstyle), kind)
             } else if has_out && local == div_row {
                 (
                     card_divider_line(
@@ -818,7 +839,7 @@ fn paint_cells(
                     .cloned()
                     .unwrap_or_default();
                 (
-                    wrap_card_row(out_line, inner_w, pad, vbar, bstyle),
+                    wrap_card_row(dim_if_inactive(out_line, pick(ci)), inner_w, pad, vbar, bstyle),
                     HitKind::Output,
                 )
             } else if v.footer && local == foot_row {
@@ -853,7 +874,11 @@ fn paint_cells(
             let out_start = out_div + has_out as usize;
             let out_foot = out_start + v.win_rows;
             let out_bot = out_foot + v.footer as usize;
-            let bstyle = Style::new().fg(theme.border);
+            let bstyle = if pick(ci) == Pick::Off {
+                Style::new().fg(theme.border).add_modifier(Modifier::DIM)
+            } else {
+                Style::new().fg(theme.border)
+            };
             if local == 0 {
                 (
                     header_line(
@@ -885,6 +910,7 @@ fn paint_cells(
                     let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
                     prepend_line_number(&mut row, o, ln_w, active_line, theme);
                 }
+                row = dim_if_inactive(row, pick(ci));
                 row.spans.insert(0, gutter_span(cell, pick(ci), theme));
                 (row, kind)
             } else if has_out && local == out_div {
@@ -900,12 +926,15 @@ fn paint_cells(
                 )
             } else if has_out && local < out_foot {
                 let out_row = v.win_start + (local - out_start);
-                let mut out_line = block
-                    .wrap
-                    .rows
-                    .get(block.src_rows() + out_row)
-                    .cloned()
-                    .unwrap_or_default();
+                let mut out_line = dim_if_inactive(
+                    block
+                        .wrap
+                        .rows
+                        .get(block.src_rows() + out_row)
+                        .cloned()
+                        .unwrap_or_default(),
+                    pick(ci),
+                );
                 out_line.spans.insert(0, Span::styled("│ ", bstyle));
                 (out_line, HitKind::Output)
             } else if has_out && v.footer && local == out_foot {
