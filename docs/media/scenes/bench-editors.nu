@@ -18,8 +18,8 @@
 #   key_ms / key_p95   one keypress (j or k, next/previous cell) until the
 #                      screen changes, 40 times a run: median and 95th percentile
 #   char_ms / char_p95 the same for one character typed into a cell
-#   burst_nav_ms       a burst of j/k (to the end and back, 3 times) until the
-#                      screen has been still for 1.5 s
+#   burst_nav_ms       a burst of j/k (to the end and back, 3 times, and one
+#                      cell down) until the screen has been still for 1.5 s
 #   burst_type_ms      the same for 200 typed characters
 #   rss_mib            the tool's resident memory at the end
 # The timing loops run in kitty_probe.py, which talks to kitty's remote-control
@@ -76,11 +76,17 @@ def run-once [tool: string, nb: string, i: int, title_text: string] {
     let first = if $floor { null } else { probe $win shown $title_text ($t0 | into string) }
     let ready = if $floor { sleep 500ms; null } else { probe $win settled ($t0 | into string) }
     # navigation: single keys (down, up, ...), then a burst to the end and
-    # back, three times
+    # back, three times, and one cell down: jOtter handles a burst in one
+    # redraw, which shows nothing new if the burst ends where it started
     let keys = probe $win per-key "40" j k
     let cells = if $nb == bench-14.ipynb { 14 } else { 70 }
-    let burst = (1..3 | each { ("j" | fill -c "j" -w ($cells - 1)) + ("k" | fill -c "k" -w ($cells - 1)) } | str join)
+    let burst = (1..3 | each { ("j" | fill -c "j" -w ($cells - 1)) + ("k" | fill -c "k" -w ($cells - 1)) } | str join) + "j"
     let nav = probe $win burst $burst
+    if $tool == "jotter" and not ((rc get-text --match $"id:($win)") | str contains $"cell 2/($cells)") {
+        error make {msg: "jotter isn't on the second cell after the burst"}
+    }
+    # back to the first cell for the typing
+    "k" | rc send-text --match $"id:($win)" --stdin
     # typing into the selected cell: single characters, then a burst
     match $tool {
         "jotter" => { "A" | rc send-text --match $"id:($win)" --stdin }
@@ -110,7 +116,9 @@ let median_or_null = {|xs| let v = $xs | compact; if ($v | is-empty) { null } el
 let results = $tools | each {|tool|
     [bench-14.ipynb bench-70.ipynb] | each {|nb|
         let rs = 1..$runs | each {|i| run-once $tool $nb $i $title_text }
-        print $"($tool) ($nb): ($runs) runs"
+        # each run's kernel_ready_ms too: one median once came out a second
+        # too low, and only the runs can show why
+        print $"($tool) ($nb): ($runs) runs, kernel ready after ($rs.kernel_ready_ms | str join ' ') ms"
         # single-key samples from all runs pooled (runs x 40)
         let keys = $rs.keys | flatten
         let chars = $rs.chars | flatten
