@@ -334,6 +334,8 @@ pub struct View {
     pub align: Option<Align>,
     /// Total rendered lines of the last draw (scroll bound).
     pub content_lines: usize,
+    /// Selected cell on the previous frame (to center on focus change).
+    pub last_selected: Option<usize>,
     last_click: Option<(Instant, u16, u16)>,
     /// Wheel-gesture latch: ticks in one burst keep their initial target even
     /// as content moves under the pointer.

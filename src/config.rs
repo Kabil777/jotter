@@ -120,6 +120,8 @@ pub struct UiConfig {
     pub fixed_output_window: bool,
     /// Render inline and output images (toggle live with `gi` or `:images`).
     pub render_images: bool,
+    /// Automatically center the focused cell in the viewport when navigating.
+    pub center_focused_cell: bool,
     /// Status bar density: `"full"`, `"minimal"`, or `"hidden"`.
     pub status_bar: StatusBarMode,
     /// Default layout in cell fullscreen mode (`zf`): `"stacked"` or `"split"`.
@@ -147,6 +149,7 @@ impl Default for UiConfig {
             show_marks_sidebar: true,
             fixed_output_window: true,
             render_images: true,
+            center_focused_cell: true,
             status_bar: StatusBarMode::Full,
             fullscreen_layout: FullscreenLayout::Stacked,
             fullscreen_on_edit: false,

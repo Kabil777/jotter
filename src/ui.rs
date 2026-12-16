@@ -586,6 +586,10 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     // cell, so this ends.
     let n = app.notebook.cells.len();
     let align = app.view.align.take();
+    let sel_changed = app.view.last_selected != Some(app.selected);
+    let effective_align = align.or_else(|| {
+        (sel_changed && crate::config::get().ui.center_focused_cell).then_some(Align::Middle)
+    });
     let bordered = app.cell_style == crate::config::CellStyle::Bordered;
     let code_vpad = if bordered { crate::config::get().ui.cell_vpadding as usize } else { 0 };
     let gap = crate::config::get().ui.cell_gap as usize;
@@ -645,8 +649,8 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         } else {
             let sel_start = lay.starts[app.selected];
             let sel_end = sel_start + lay.heights[app.selected] - 1;
-            // zt/zz/zb; a cell taller than the screen still shows its top
-            match align {
+            // zt/zz/zb (or auto-center on focus change); a cell taller than the screen still shows its top
+            match effective_align {
                 Some(Align::Top) => app.view.scroll = sel_start,
                 Some(Align::Middle) => {
                     app.view.scroll = ((sel_start + sel_end) / 2).saturating_sub(height / 2)
@@ -654,6 +658,7 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                 Some(Align::Bottom) => app.view.scroll = sel_end.saturating_sub(height),
                 None => {}
             }
+            app.view.scroll = app.view.scroll.min(lay.total.saturating_sub(height));
             if sel_end > app.view.scroll + height {
                 app.view.scroll = sel_end - height;
             }
@@ -689,6 +694,7 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     app.rendered.frame += 1;
     app.view.content_lines = lay.total;
     app.view.body = body;
+    app.view.last_selected = Some(app.selected);
     lay
 }
 

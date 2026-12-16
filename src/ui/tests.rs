@@ -1150,7 +1150,7 @@ fn zt_zz_zb_place_the_selected_cell() {
     assert_eq!(row_of_c15(&mut app, "zt"), 1, "header on the top row");
     assert_eq!(row_of_c15(&mut app, "zb"), 11, "source on the bottom row");
     assert_eq!(row_of_c15(&mut app, "zz"), 6, "middle");
-    assert_eq!(row_of_c15(&mut app, "j"), 6, "the view stays until it must move");
+    assert_eq!(row_of_c15(&mut app, "j"), 3, "new focused cell centers, shifting c15 up");
 }
 
 #[test]
@@ -1179,25 +1179,25 @@ fn page_keys_move_the_selection_and_the_view_together() {
     };
     let (none, ctrl) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
     assert_eq!(press(&mut app, KeyCode::Char('2'), none), (0, 1));
-    assert_eq!(press(&mut app, KeyCode::Char('j'), none), (2, 7));
-    // a screen is 4 cells, half of one 2; the selection stays on its row
-    assert_eq!(press(&mut app, KeyCode::PageDown, none), (6, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('d'), ctrl), (8, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('f'), ctrl), (12, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('u'), ctrl), (10, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('b'), ctrl), (6, 7));
-    assert_eq!(press(&mut app, KeyCode::PageUp, none), (2, 7));
+    assert_eq!(press(&mut app, KeyCode::Char('j'), none), (2, 6));
+    // a screen is 4 cells, half of one 2; the selection stays centered
+    assert_eq!(press(&mut app, KeyCode::PageDown, none), (6, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('d'), ctrl), (8, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('f'), ctrl), (12, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('u'), ctrl), (10, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('b'), ctrl), (6, 6));
+    assert_eq!(press(&mut app, KeyCode::PageUp, none), (2, 6));
     assert_eq!(press(&mut app, KeyCode::PageUp, none), (0, 1), "stops at the first cell");
     assert_eq!(press(&mut app, KeyCode::PageUp, none), (0, 1));
     // a count repeats
     press(&mut app, KeyCode::Char('3'), none);
     assert_eq!(press(&mut app, KeyCode::PageDown, none).0, 12);
     // Home and End are gg and G, jumps included; page keys are no jumps
-    assert_eq!(press(&mut app, KeyCode::End, none), (29, 11));
+    assert_eq!(press(&mut app, KeyCode::End, none), (29, 10));
     assert_eq!(press(&mut app, KeyCode::PageDown, none), (29, 11), "stops at the last cell");
     press(&mut app, KeyCode::Char('k'), none);
-    assert_eq!(press(&mut app, KeyCode::Char('k'), none), (27, 5));
-    assert_eq!(press(&mut app, KeyCode::PageDown, none), (29, 11), "the view ends where G's does");
+    assert_eq!(press(&mut app, KeyCode::Char('k'), none), (27, 6));
+    assert_eq!(press(&mut app, KeyCode::PageDown, none), (29, 10), "the view ends where G's does");
     assert_eq!(press(&mut app, KeyCode::Home, none), (0, 1));
     assert_eq!(press(&mut app, KeyCode::PageDown, none).0, 4);
     assert_eq!(press(&mut app, KeyCode::Char('o'), ctrl).0, 29);
@@ -1418,4 +1418,21 @@ fn code_cell_line_numbers_vpadding_and_image_cap() {
     // 40% image height cap
     app.rendered.set_viewport_height(25);
     assert_eq!(app.rendered.max_view_img_rows, 10);
+}
+
+#[test]
+fn output_lines_est_matches_full_output_line_counts_and_widths() {
+    for out in [
+        serde_json::json!({"output_type": "stream", "name": "stdout", "text": ""}),
+        serde_json::json!({"output_type": "stream", "name": "stdout", "text": "hello\tworld\nline2\r\n"}),
+        serde_json::json!({"output_type": "error", "traceback": ["\x1b[31mError\x1b[0m: boom"]}),
+        serde_json::json!({"output_type": "execute_result", "data": {"text/plain": "42"}}),
+    ] {
+        let est = output_lines_est(&out);
+        let full = output_lines(&out);
+        assert_eq!(est.len(), full.len(), "line count mismatch for {out}");
+        for (e, f) in est.iter().zip(&full) {
+            assert_eq!(e.width(), f.width(), "width mismatch for {out}");
+        }
+    }
 }
