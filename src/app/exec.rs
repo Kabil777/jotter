@@ -274,6 +274,20 @@ impl App {
         self.touch_outputs();
     }
 
+    /// Apply a display update whose image a worker thread has prepared
+    /// (see `ui::Preparer`): rendering its cell finds the image ready.
+    pub fn apply_prepared(&mut self, prepared: crate::ui::Prepared) {
+        let (display_id, output, ready) = prepared.into_parts();
+        if let Ok(mut slot) = self.rendered.ready.lock() {
+            *slot = ready;
+        }
+        self.apply_kernel_event(Event::UpdateDisplay { display_id, output });
+        // not taken: its cell is off screen, or the width has changed
+        if let Ok(mut slot) = self.rendered.ready.lock() {
+            *slot = None;
+        }
+    }
+
     pub fn apply_kernel_event(&mut self, event: Event) {
         match event {
             Event::Ready(kernel) if kernel.launch != self.exec.launch => {

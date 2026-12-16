@@ -35,26 +35,26 @@ jOtter started because the existing tools felt sluggish, so speed is the one thi
 
 | | jOtter | euporie | Terminal alone |
 | --- | --- | --- | --- |
-| Opening: notebook on screen (14 / 70 cells) | 0.21 s / 0.21 s | 3.92 s / 4.23 s | |
-| Opening: kernel ready (14 / 70 cells) | 1.6 s / 1.6 s | 4.6 s / 4.9 s | |
-| One keypress to the next or previous cell (median / 95th percentile) | 31 / 37 ms | 74 / 91 ms | 20 / 23 ms |
-| One typed character (median / 95th percentile) | 32 / 38 ms | 73 / 90 ms | 20 / 24 ms |
-| 78 cell moves sent at once (14 cells) | 189 ms | 204 ms | 17 ms |
-| 414 cell moves sent at once (70 cells) | 710 ms | 813 ms | 30 ms |
-| 200 characters typed at once | 288 ms | 402 ms | 18 ms |
-| Memory (14 / 70 cells) | 23 / 39 MiB | 136 / 149 MiB | |
+| Opening: notebook on screen (14 / 70 cells) | 0.21 s / 0.22 s | 3.37 s / 3.46 s | |
+| Opening: kernel ready (14 / 70 cells) | 1.7 s / 1.7 s | 3.9 s / 4.1 s | |
+| One keypress to the next or previous cell (median / 95th percentile) | 3.2 / 4.9 ms | 47 / 67 ms | 1.8 / 2.4 ms |
+| One typed character (median / 95th percentile) | 6.5 / 9.9 ms | 46 / 59 ms | 1.7 / 2.5 ms |
+| 79 cell moves sent at once (14 cells) | 3.6 ms | 186 ms | 2.0 ms |
+| 415 cell moves sent at once (70 cells) | 5.3 ms | 751 ms | 2.7 ms |
+| 200 characters typed at once | 6.6 ms | 350 ms | 2.3 ms |
+| Memory (14 / 70 cells) | 46 / 47 MiB | 138 / 152 MiB | |
 
-Each time runs from the keystroke (or the launch) to the moment the change is on screen. The "terminal alone" column is `cat` in the same terminal: kitty echoing the key itself, which is the floor for any tool.
+Each time runs from the keystroke (or the launch) until the terminal has the change. The "terminal alone" column is `cat` in the same terminal: kitty echoing the key itself, which is the floor for any tool.
 
-- **Opening** is 18 to 20 times faster, and doesn't grow with the notebook's length: jOtter renders only the cells near the screen and the rest as you reach them. euporie's opening time is mostly Python loading. Both use the same ipykernel; it's ready later in euporie because euporie starts it after its own startup.
-- **A single keypress**, the delay you feel when stepping through a notebook or typing, costs jOtter about 11 ms on top of the terminal and euporie about 54 ms: about a fifth of the work.
-- **Bursts** of keys sent all at once are closer: jOtter is 7 to 13 percent faster moving through cells, because the first pass through the notebook renders each cell as it comes into view, and 28 percent faster when typing.
-- **Memory** is a quarter or less.
+- **Opening** is 16 times faster, and doesn't grow with the notebook's length: jOtter renders only the cells near the screen and the rest as you reach them. euporie's opening time is mostly Python loading. Both use the same ipykernel; it's ready later in euporie because euporie starts it after its own startup.
+- **A single keypress**, the delay you feel when stepping through a notebook or typing, costs jOtter about 1.4 ms on top of the terminal when moving between cells and about 5 ms when typing. euporie takes about 45 ms for either.
+- **Bursts** of keys sent all at once, like a paste or a macro, cost jOtter little more than a single key: it handles keys that arrive together before it redraws once. euporie redraws as it goes, so its time grows with the burst.
+- **Memory** is a third.
 
 <details>
 <summary>How it was measured</summary>
 
-Both tools run in the same kitty 0.49.0, on a headless Wayland display at 960×600, driven by the same keystrokes through kitty's remote-control socket, which also reads the screen to time each change. Every run opens a fresh copy of the notebook in a new tab; each number is the median of 5 runs, and the single-key numbers pool 40 keypresses per run. jOtter's development version after 0.3.0 (with the rendering of only visible cells, which 0.3.0 doesn't have yet), euporie 2.10.4 (from nixpkgs), Python 3.14 with ipykernel 7.3 as the kernel, on an Intel Core Ultra 7 255U laptop, 2026-10-05. The raw results are in [`bench-results.json`](https://github.com/samox73/jotter/blob/main/docs/media/bench-results.json).
+Both tools run in the same kitty 0.49.0, on a headless Wayland display at 960×600, driven by the same keystrokes through kitty's remote-control socket, which also reads the screen's text to time each change. kitty renders on the laptop's GPU, with its input delay and frame pacing switched off; painting the change, at most a frame later, is not part of the times. Every run opens a fresh copy of the notebook in a new tab; each number is the median of 5 runs, and the single-key numbers pool 40 keypresses per run. jOtter's development version after 0.8.0, euporie 2.10.4 (from nixpkgs), Python 3.14 with ipykernel 7.3 as the kernel, on an Intel Core Ultra 7 255U laptop, 2026-12-16. Until then this benchmark ran kitty with software rendering, which added about 18 ms to every keypress, for both tools and the terminal alone. The raw results are in [`bench-results.json`](https://github.com/samox73/jotter/blob/main/docs/media/bench-results.json).
 
 The benchmark is [`docs/media/scenes/bench-editors.nu`](https://github.com/samox73/jotter/blob/main/docs/media/scenes/bench-editors.nu). With Nix installed, run it from a checkout with `make bench`; everything it needs, euporie included, is pinned in the repository's flake. Numbers vary between machines, so compare the columns with each other rather than with these.
 
@@ -66,7 +66,7 @@ The benchmark is [`docs/media/scenes/bench-editors.nu`](https://github.com/samox
 
 jOtter does less, differently:
 
-- **Faster.** 18 to 20 times faster to open a notebook, about a fifth of the work per keypress, and a quarter or less of the memory (see [Speed](#speed)).
+- **Faster.** 16 times faster to open a notebook, a tenth or less of the delay per keypress, and a third of the memory (see [Speed](#speed)).
 - **One binary.** jOtter is written in Rust and installs as a single static binary, a distribution package or a Nix package; it needs no Python environment of its own. Python is only needed in the kernel, as with every tool here.
 - **Notebooks stay byte-identical.** jOtter writes the same JSON layout as Jupyter's own `nbformat` library and keeps every field it doesn't use, so opening and saving a notebook changes nothing that JupyterLab or `git diff` would see. See [notebook compatibility](/jotter/reference/nbformat/).
 - **Real Neovim.** When Neovim is installed, jOtter embeds it with your configuration and plugins as the cell editor; its own vim-style editor is the fallback. See [embedded Neovim](/jotter/guides/neovim/).

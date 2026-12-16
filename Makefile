@@ -4,6 +4,8 @@
 SCENES ?=
 # scenes recorded at once (default: a sixth of the CPU cores)
 JOBS ?=
+# SOFTWARE=1: record without the GPU (the default where there is none)
+SOFTWARE ?=
 # version to release, e.g. make release VERSION=0.7.0 (default: asks)
 VERSION ?=
 CLIFF ?= $(shell command -v git-cliff || echo 'nix run nixpkgs\#git-cliff --')
@@ -47,7 +49,7 @@ release:
 
 # docs clips and stills into docs/public/media
 record:
-	nix develop .#docs -c nu docs/media/record.nu $(if $(JOBS),-j $(JOBS)) $(SCENES)
+	nix develop .#docs -c nu docs/media/record.nu $(if $(JOBS),-j $(JOBS)) $(if $(SOFTWARE),--software) $(SCENES)
 
 # speed comparison with euporie (docs/media/scenes/bench-editors.nu); run it
 # on an idle machine, BENCH_RUNS=n for more repetitions

@@ -56,6 +56,9 @@ pub struct Rendered {
     pub blocks: Vec<CellBlock>,
     /// Frames drawn, for the blocks' `seen`.
     pub(super) frame: u64,
+    /// The image a worker thread prepared for the display update being
+    /// applied (see `super::prepare`): rendering its cell takes it.
+    pub ready: std::sync::Mutex<Option<super::prepare::Ready>>,
 }
 
 /// Kernel language recorded in the notebook: language_info.name (written by
@@ -197,6 +200,7 @@ impl Rendered {
             width: 0,
             blocks: Vec::new(),
             frame: 0,
+            ready: Default::default(),
         };
         r.blocks = nb.cells.iter().map(|_| CellBlock::empty()).collect();
         r
@@ -219,10 +223,9 @@ impl Rendered {
             }
             // an image fitted to the old width (or too wide for the new one)
             // changes size: back to a measured block, re-rendered when seen
-            let refit = b
-                .images
-                .iter()
-                .any(|im| im.want.is_some_and(|px| self.shown_px(px, false) != Some(im.px)));
+            let refit = b.images.iter().any(|im| {
+                im.want.is_some_and(|px| self.fit().map(|f| f.shown_px(px, false)) != Some(im.px))
+            });
             if b.rendered && refit {
                 let new = self.render_cell(cell, b.full_images, true);
                 self.replace(i, new);
@@ -516,76 +519,23 @@ impl Rendered {
         want: (u32, u32),
         full: bool,
     ) -> Option<InlineImage> {
-        let picker = self.picker.as_ref()?;
-        let mut entry = self.sized(want, full)?;
-        let (w, h) = entry.px;
-        let (from, start) = ((img.width(), img.height()), std::time::Instant::now());
-        let img = if (w, h) != (img.width(), img.height()) { resize(img, w, h) } else { img };
-        let resized = start.elapsed();
-        // kitty: our own id, so the terminal's copy can be deleted on drop
-        entry.proto = Some(if picker.protocol_type() == ProtocolType::Kitty {
-            use std::sync::atomic::{AtomicU32, Ordering};
-            // ids are per kitty window, which under tmux every pane shares:
-            // start somewhere of our own, or a second jOtter replaces and
-            // deletes this one's images
-            static NEXT: std::sync::LazyLock<AtomicU32> = std::sync::LazyLock::new(|| {
-                AtomicU32::new(std::process::id().wrapping_mul(0x9E37_79B1))
-            });
-            let id = NEXT.fetch_add(1, Ordering::Relaxed).max(1);
-            let size = ratatui::layout::Size::new(entry.cols, entry.rows);
-            let compress = picker.capabilities().contains(&Capability::KittyCompression);
-            let tmux = picker.tmux_detected();
-            let img = pad_to_cells(img, size, picker.font_size());
-            let proto = match kitty_shm(&img, size, id) {
-                Some(proto) => proto,
-                None => SlicedProtocol::Kitty(Kitty::new(img, size, id, tmux, compress).ok()?),
-            };
-            entry.kitty = Some(KittyImage { id, tmux });
-            KITTY_TRANSMIT.store(true, std::sync::atomic::Ordering::Relaxed);
-            proto
-        } else {
-            SlicedProtocol::new(picker, img, None).ok()?
-        });
-        // with --log: where an inline animation's frame time goes
-        log::debug!(
-            "image {from:?} -> {:?}: resize {:.1} ms, encode {:.1} ms",
-            (w, h),
-            resized.as_secs_f64() * 1e3,
-            (start.elapsed() - resized).as_secs_f64() * 1e3
-        );
-        Some(entry)
+        self.fit()?.entry_at(img, want, full)
     }
 
-    /// Pixel size an image of `px` is shown at: its own, scaled down to the
-    /// body width when wider (as JupyterLab does). Then the row cap
-    /// (max_image_rows, off by default). `full` skips both. None without
-    /// graphics.
-    fn shown_px(&self, px: (u32, u32), full: bool) -> Option<(u32, u32)> {
-        let font = self.picker.as_ref()?.font_size();
-        if full {
-            return Some(px);
-        }
-        // less the gutter: images in a source (markdown) sit right of it
-        let max_w = self.width.saturating_sub(GUTTER) as u32 * font.width as u32;
-        let max_h = max_image_rows() as u32 * font.height as u32;
-        Some(fit_px(px, max_w, max_h))
+    /// `fit` to hand to a worker thread: the picker's copy and the width.
+    pub fn fit_owned(&self) -> Option<(Picker, u16)> {
+        Some((self.picker.clone()?, self.width))
+    }
+
+    /// What sizing and encoding an image depends on; None without graphics.
+    pub(super) fn fit(&self) -> Option<Fit<'_>> {
+        Some(Fit { picker: self.picker.as_ref()?, width: self.width })
     }
 
     /// Layout pass: an image of `want` pixels, sized in cells (as the
     /// protocols round: up) but not encoded.
     pub(super) fn sized(&self, want: (u32, u32), full: bool) -> Option<InlineImage> {
-        let font = self.picker.as_ref()?.font_size();
-        let (w, h) = self.shown_px(want, full)?;
-        Some(InlineImage {
-            line: 0,
-            col: 0,
-            px: (w, h),
-            want: (!full).then_some(want),
-            cols: (w.div_ceil(font.width.max(1) as u32) as u16).max(1),
-            rows: (h.div_ceil(font.height.max(1) as u32) as u16).max(1),
-            proto: None,
-            kitty: None,
-        })
+        Some(self.fit()?.sized(want, full))
     }
 
     /// Layout pass: rendered math, guessed at `cols` x `rows` cells.
@@ -607,49 +557,48 @@ impl Rendered {
         crate::latex::svg_px(&join_multiline(data.get("image/svg+xml")?))
     }
 
-    /// Decode an output's raster/SVG image at its native size.
-    fn decode_output_image(&self, output: &Value) -> Option<image::DynamicImage> {
-        let data = output.get("data")?;
-        for mime in ["image/png", "image/jpeg", "image/gif"] {
-            let Some(v) = data.get(mime) else { continue };
-            let start = std::time::Instant::now();
-            let img = image::load_from_memory(&b64_bytes(v)?).ok()?;
-            let decoded = start.elapsed();
-            let img = crate::recolor::apply(img);
-            log::debug!(
-                "image: decode {:.1} ms, recolor {:.1} ms",
-                decoded.as_secs_f64() * 1e3,
-                (start.elapsed() - decoded).as_secs_f64() * 1e3
-            );
-            return Some(img);
-        }
-        let svg = join_multiline(data.get("image/svg+xml")?);
-        Some(crate::recolor::apply(image::DynamicImage::ImageRgba8(crate::latex::render_svg(
-            &svg,
-        )?)))
-    }
-
     /// If the output carries a raster/SVG image and graphics are available,
     /// build a protocol; `full`: every pixel, unfitted (native-size toggle).
     /// Otherwise it is shown at the size its metadata asks for (see
     /// `display_px`), as JupyterLab does, times `image_scale`.
     fn try_image(&self, output: &Value, full: bool, est: bool) -> Option<InlineImage> {
-        let s = image_scale(self.picker.as_ref()?.font_size().height);
-        let scaled = |(w, h): (u32, u32)| ((w as f32 * s) as u32, (h as f32 * s) as u32);
-        let want = |px| if full { px } else { scaled(display_px(output, px)) };
+        let fit = self.fit()?;
         if est {
-            return self.sized(want(self.output_image_px(output)?), full);
+            let px = self.output_image_px(output)?;
+            let s = image_scale(fit.picker.font_size().height);
+            return Some(
+                fit.sized(if full { px } else { scaled(display_px(output, px), s) }, full),
+            );
         }
-        let img = self.decode_output_image(output)?;
-        let want = want((img.width(), img.height()));
-        self.image_entry_at(img, want, full)
+        if !full && let Some(image) = self.take_ready(output) {
+            return Some(image);
+        }
+        fit.output_image(output, full)
+    }
+
+    /// The image a worker thread prepared for `output` (see
+    /// `super::prepare`), if it was made for this width and cell size.
+    fn take_ready(&self, output: &Value) -> Option<InlineImage> {
+        let mut slot = self.ready.lock().ok()?;
+        let font = self.picker.as_ref()?.font_size();
+        let fits = slot.as_ref().is_some_and(|r| {
+            r.width == self.width
+                && r.font == (font.width, font.height)
+                && output.get("data") == Some(&r.data)
+        });
+        if !fits {
+            return None;
+        }
+        // its transmit goes out with the coming frame
+        KITTY_TRANSMIT.store(true, std::sync::atomic::Ordering::Relaxed);
+        slot.take().map(|r| r.image)
     }
 
     /// `z`: the cell's first image output, re-decoded at native resolution and
     /// fitted to the screen for a fullscreen overlay. One-off, nothing cached.
     pub fn zoom_image(&self, cell: &Cell, area: Rect) -> Option<SlicedProtocol> {
         let picker = self.picker.as_ref()?;
-        let img = cell.outputs.iter().flatten().find_map(|o| self.decode_output_image(o))?;
+        let img = cell.outputs.iter().flatten().find_map(decode_output_image)?;
         let font = picker.font_size();
         let (max_w, max_h) = (
             (area.width as u32 * font.width as u32).max(1),
@@ -764,6 +713,129 @@ pub(super) fn image_scale(font_height: u16) -> f32 {
         s if s > 0.0 => s,
         _ => (font_height as f32 / 17.0).max(1.0),
     }
+}
+
+/// What sizing and encoding an image depends on besides the config: the
+/// graphics protocol with its cell size, and the body width. The cache's
+/// own, or a worker thread's copy (see `super::prepare`).
+#[derive(Clone, Copy)]
+pub(super) struct Fit<'a> {
+    pub(super) picker: &'a Picker,
+    pub(super) width: u16,
+}
+
+impl Fit<'_> {
+    /// Pixel size an image of `px` is shown at: its own, scaled down to the
+    /// body width when wider (as JupyterLab does). Then the row cap
+    /// (max_image_rows, off by default). `full` skips both.
+    fn shown_px(&self, px: (u32, u32), full: bool) -> (u32, u32) {
+        if full {
+            return px;
+        }
+        let font = self.picker.font_size();
+        // less the gutter: images in a source (markdown) sit right of it
+        let max_w = self.width.saturating_sub(GUTTER) as u32 * font.width as u32;
+        let max_h = max_image_rows() as u32 * font.height as u32;
+        fit_px(px, max_w, max_h)
+    }
+
+    fn sized(&self, want: (u32, u32), full: bool) -> InlineImage {
+        let font = self.picker.font_size();
+        let (w, h) = self.shown_px(want, full);
+        InlineImage {
+            line: 0,
+            col: 0,
+            px: (w, h),
+            want: (!full).then_some(want),
+            cols: (w.div_ceil(font.width.max(1) as u32) as u16).max(1),
+            rows: (h.div_ceil(font.height.max(1) as u32) as u16).max(1),
+            proto: None,
+            kitty: None,
+        }
+    }
+
+    /// `img`, asking to be shown at `want` pixels, resized and encoded.
+    fn entry_at(
+        &self,
+        img: image::DynamicImage,
+        want: (u32, u32),
+        full: bool,
+    ) -> Option<InlineImage> {
+        let picker = self.picker;
+        let mut entry = self.sized(want, full);
+        let (w, h) = entry.px;
+        let (from, start) = ((img.width(), img.height()), std::time::Instant::now());
+        let img = if (w, h) != (img.width(), img.height()) { resize(img, w, h) } else { img };
+        let resized = start.elapsed();
+        // kitty: our own id, so the terminal's copy can be deleted on drop
+        entry.proto = Some(if picker.protocol_type() == ProtocolType::Kitty {
+            use std::sync::atomic::{AtomicU32, Ordering};
+            // ids are per kitty window, which under tmux every pane shares:
+            // start somewhere of our own, or a second jOtter replaces and
+            // deletes this one's images
+            static NEXT: std::sync::LazyLock<AtomicU32> = std::sync::LazyLock::new(|| {
+                AtomicU32::new(std::process::id().wrapping_mul(0x9E37_79B1))
+            });
+            let id = NEXT.fetch_add(1, Ordering::Relaxed).max(1);
+            let size = ratatui::layout::Size::new(entry.cols, entry.rows);
+            let compress = picker.capabilities().contains(&Capability::KittyCompression);
+            let tmux = picker.tmux_detected();
+            let img = pad_to_cells(img, size, picker.font_size());
+            let proto = match kitty_shm(&img, size, id) {
+                Some(proto) => proto,
+                None => SlicedProtocol::Kitty(Kitty::new(img, size, id, tmux, compress).ok()?),
+            };
+            entry.kitty = Some(KittyImage { id, tmux });
+            KITTY_TRANSMIT.store(true, std::sync::atomic::Ordering::Relaxed);
+            proto
+        } else {
+            SlicedProtocol::new(picker, img, None).ok()?
+        });
+        // with --log: where an inline animation's frame time goes
+        log::debug!(
+            "image {from:?} -> {:?}: resize {:.1} ms, encode {:.1} ms",
+            (w, h),
+            resized.as_secs_f64() * 1e3,
+            (start.elapsed() - resized).as_secs_f64() * 1e3
+        );
+        Some(entry)
+    }
+
+    /// The raster/SVG image of `output`, decoded, resized and encoded, at
+    /// the size its metadata asks for (see `display_px`) times
+    /// `image_scale`; `full`: every pixel, unfitted.
+    pub(super) fn output_image(&self, output: &Value, full: bool) -> Option<InlineImage> {
+        let s = image_scale(self.picker.font_size().height);
+        let img = decode_output_image(output)?;
+        let px = (img.width(), img.height());
+        let want = if full { px } else { scaled(display_px(output, px), s) };
+        self.entry_at(img, want, full)
+    }
+}
+
+/// Decode an output's raster/SVG image at its native size.
+fn decode_output_image(output: &Value) -> Option<image::DynamicImage> {
+    let data = output.get("data")?;
+    for mime in ["image/png", "image/jpeg", "image/gif"] {
+        let Some(v) = data.get(mime) else { continue };
+        let start = std::time::Instant::now();
+        let img = image::load_from_memory(&b64_bytes(v)?).ok()?;
+        let decoded = start.elapsed();
+        let img = crate::recolor::apply(img);
+        log::debug!(
+            "image: decode {:.1} ms, recolor {:.1} ms",
+            decoded.as_secs_f64() * 1e3,
+            (start.elapsed() - decoded).as_secs_f64() * 1e3
+        );
+        return Some(img);
+    }
+    let svg = join_multiline(data.get("image/svg+xml")?);
+    Some(crate::recolor::apply(image::DynamicImage::ImageRgba8(crate::latex::render_svg(&svg)?)))
+}
+
+/// `px` times the image scale `s`.
+fn scaled((w, h): (u32, u32), s: f32) -> (u32, u32) {
+    ((w as f32 * s) as u32, (h as f32 * s) as u32)
 }
 
 /// `img` at exactly `w` x `h` pixels, Lanczos3, alpha-weighted. SIMD: the

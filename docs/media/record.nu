@@ -9,6 +9,7 @@
 #   nix develop .#docs -c nu docs/media/record.nu            # every scene
 #   nix develop .#docs -c nu docs/media/record.nu hero plots # just these
 #   nix develop .#docs -c nu docs/media/record.nu -j 1       # one at a time
+#   nix develop .#docs -c nu docs/media/record.nu --software # not on the GPU
 
 const media = path self .
 
@@ -37,15 +38,17 @@ def encode [raw: string, out: string, name: string] {
     ^ffmpeg -loglevel error -y -i $raw -c:v libvpx-vp9 -crf 38 -b:v 0 -row-mt 1 -pix_fmt yuv420p -an $"($base).webm"
     ^ffmpeg -loglevel error -y -i $raw -c:v libx264 -crf 26 -preset slow -pix_fmt yuv420p -movflags +faststart -an $"($base).mp4"
     ^ffmpeg -loglevel error -y -sseof -0.1 -i $raw -frames:v 1 -c:v libwebp -quality 90 $"($base).webp"
-    # GitHub READMEs can't autoplay video: the hero also becomes a GIF
+    # GitHub READMEs can't autoplay video: the hero also becomes a GIF, as wide
+    # as the README shows it (720 px) and at the capture's 30 frames a second
+    # (GIF delays are whole 1/100 s: 3 and 4 by turns)
     if $name == "hero" {
-        ^ffmpeg -loglevel error -y -i $raw -vf "fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none" $"($base).gif"
+        ^ffmpeg -loglevel error -y -i $raw -vf "fps=30,scale=720:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=128[p];[b][p]paletteuse=dither=none" $"($base).gif"
     }
 }
 
 # Record one scene on its own sway. Returns null, or the scene's name if it
 # failed (its logs are kept and their path printed).
-def record-scene [name: string, repo: string, out: string, python_prefix: string, gl_threads: int]: nothing -> any {
+def record-scene [name: string, repo: string, out: string, python_prefix: string, gl_threads: int, gpu: bool]: nothing -> any {
     print $"── ($name)"
     # sway's socket path must fit in 108 bytes, so keep the runtime dir short
     let run = ($env.XDG_RUNTIME_DIR? | default "/tmp") | path join $"jrec-(random chars --length 6)"
@@ -54,7 +57,7 @@ def record-scene [name: string, repo: string, out: string, python_prefix: string
     let sway = with-env {
         XDG_RUNTIME_DIR: $run
         WLR_BACKENDS: headless
-        WLR_RENDERER: pixman
+        WLR_RENDERER: (if $gpu { "gles2" } else { "pixman" })
         WLR_LIBINPUT_NO_DEVICES: "1"
     } {
         hide-env -i WAYLAND_DISPLAY DISPLAY SWAYSOCK
@@ -88,9 +91,9 @@ def record-scene [name: string, repo: string, out: string, python_prefix: string
         MPLCONFIGDIR: $media # its matplotlibrc: figure size and HiDPI
         EDITOR: nvim # XDG_CONFIG_HOME is empty, so a clean nvim
         PATH: ($env.PATH | prepend ($repo | path join target release))
-        # kitty renders with software OpenGL: with too few threads it repaints
-        # a few times a second and clips stutter (2 threads: 14 of 20 typed
-        # characters reached the capture). Each scene gets its share of cores.
+        # software OpenGL (no GPU, or --software): with too few threads kitty
+        # repaints a few times a second and clips stutter (2 threads: 14 of 20
+        # typed characters reached the capture). Each scene gets its share of cores.
         LP_NUM_THREADS: ($gl_threads | into string)
         JREC_KITTY: $sock
         JREC_RUN: $run
@@ -102,6 +105,9 @@ def record-scene [name: string, repo: string, out: string, python_prefix: string
         wait-until "sway" { $run | path join wayland-1 | path exists }
         let kitty = with-env $session {
             hide-env -i DISPLAY
+            # the docs shell pins software OpenGL (flake.nix); kitty gets the
+            # GPU only from a compositor that renders on it too
+            if $gpu { hide-env -i LIBGL_ALWAYS_SOFTWARE }
             # benchmarks measure the tools, not kitty's input batching and
             # frame pacing: switch those off there (clips keep the defaults)
             let fast = if ($name | str starts-with bench-) { "-o input_delay=0 -o repaint_delay=0 -o sync_to_monitor=no" } else { "" }
@@ -153,7 +159,10 @@ def record-scene [name: string, repo: string, out: string, python_prefix: string
 def main [
     ...scenes: string
     --jobs (-j): int # scenes recorded at once (default: a sixth of the CPU cores)
+    --software # render in software even where there is a GPU (as CI does: kitty then paints about 12 frames of an inline animation a second)
 ] {
+    # on a GPU kitty paints an inline animation's every frame
+    let gpu = not $software and (glob /dev/dri/renderD* | is-not-empty)
     let repo = $media | path dirname | path dirname
     let out = $repo | path join docs public media
     mkdir $out
@@ -175,14 +184,14 @@ def main [
     # the Python environment with ipykernel (the one that ships `jupyter`)
     let python_prefix = which jupyter | get path.0 | path dirname | path dirname
 
-    print $"recording ($names | length) scene\(s), ($jobs) at a time"
+    print $"recording ($names | length) scene\(s), ($jobs) at a time, (if $gpu { 'on the GPU' } else { 'in software' })"
     let failed = $names | par-each --threads $jobs {|name|
-        record-scene $name $repo $out $python_prefix $gl_threads
+        record-scene $name $repo $out $python_prefix $gl_threads $gpu
     } | compact
     # a scene that failed on a busy machine gets one more try, alone
     let failed = $failed | each {|name|
         print $"── retrying ($name)"
-        record-scene $name $repo $out $python_prefix $gl_threads
+        record-scene $name $repo $out $python_prefix $gl_threads $gpu
     } | compact
     rm -rf /tmp/jotter-demo
     if not ($failed | is-empty) {

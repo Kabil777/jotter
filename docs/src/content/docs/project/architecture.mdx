@@ -13,22 +13,27 @@ jOtter is a single Rust binary, built on [ratatui](https://ratatui.rs) for drawi
 | --- | --- |
 | `main.rs` | Command line, terminal setup and teardown, the event loop |
 | `app.rs`, `app/` | Application state (`app.rs`); key dispatch (`keys.rs`) and mouse (`mouse.rs`); the editing session (`edit.rs`); kernel lifecycle and executions (`exec.rs`); saving and autosave (`persist.rs`); cell operations and undo (`cellops.rs`); completion (`completion.rs`) and signature help (`signature.rs`) |
-| `ui.rs`, `ui/` | Rendering: the frame and status line (`ui.rs`); cached cell content (`block.rs`) and the per-cell render cache (`cache.rs`); markdown (`markdown.rs`); overlays (`overlays.rs`) |
+| `ui.rs`, `ui/` | Rendering: the frame and status line (`ui.rs`); cached cell content (`block.rs`) and the per-cell render cache (`cache.rs`); markdown (`markdown.rs`); overlays (`overlays.rs`); images of display updates, made on worker threads (`prepare.rs`) |
 | `notebook.rs` | The nbformat model, lossless loading and saving |
 | `kernel.rs` | Finding, starting and talking to the Jupyter kernel over ZeroMQ |
 | `editor.rs` | The builtin modal cell editor, the fallback when Neovim isn't installed |
 | `nvim.rs` | The embedded Neovim, the default cell editor |
 | `latex.rs` | Math rendering (RaTeX → SVG → image) |
+| `shm.rs` | Sending images to a local kitty through shared memory |
 | `config.rs`, `log.rs` | Configuration file and logging |
 | `gendocs.rs` | Generates reference pages, man page and completions |
 
 ## The event loop
 
-One `tokio::select!` loop waits on terminal events (keys, mouse, resize, focus), kernel events, Unix signals and the autosave timer. Each event updates the state, and then the screen is drawn once. There is no polling: an idle jOtter uses no CPU.
+One `tokio::select!` loop waits on terminal events (keys, mouse, resize, focus), kernel events, images finished by the worker threads, Unix signals and the autosave timer. Each event updates the state, and then the screen is drawn once. There is no polling: an idle jOtter uses no CPU.
 
 ## Rendering
 
 Drawing has to be fast enough that holding a key down never lags. The expensive work (syntax highlighting, markdown, math, decoding and scaling images, wrapping) happens once per cell and is cached. It's redone only for the cell that changed, or for everything when the terminal's width or font size changes. Each frame then draws only the visible rows from the cache, which takes well under a millisecond.
+
+An inline animation replaces an image many times a second (`update_display_data`), and decoding and scaling a window-wide frame takes about 30 ms. Three worker threads do that, so the event loop stays free for keys. When the kernel sends frames faster than they can be made, the waiting frame is replaced by the newer one: frames are skipped, not queued.
+
+A kitty on the same machine gets the pixels through shared memory instead of base64 through the pty. jOtter asks the terminal at startup whether it can read a shared memory object; over SSH and in tmux it can't, and the image is sent inline.
 
 ## Notebook model
 
