@@ -193,12 +193,10 @@ pub(super) fn draw_logs(frame: &mut Frame, logs: &mut crate::app::Logs, theme: &
 }
 
 /// Popup palette derived from the syntax theme's background: a panel a
-/// step lighter (darker on light themes), a brighter selection row, and the
-/// scrollbar thumb.
+/// step lighter (darker on light themes) and a brighter selection row.
 pub struct Panel {
     bg: Color,
     sel: Color,
-    thumb: Color,
 }
 
 impl Rendered {
@@ -221,7 +219,7 @@ impl Rendered {
             let m = |c: u8| (c as f32 + (target - c as f32) * t) as u8;
             Color::Rgb(m(base.0), m(base.1), m(base.2))
         };
-        Panel { bg: mix(0.08), sel: mix(0.20), thumb: mix(0.35) }
+        Panel { bg: mix(0.08), sel: mix(0.20) }
     }
 }
 
@@ -414,7 +412,7 @@ pub(super) fn draw_completion(
     let detail_w = c.items.iter().map(|i| i.detail.width()).max().unwrap_or(0).min(44);
     let detail_gap = if detail_w > 0 { 2 } else { 0 };
     // 4 = border (2) + horizontal padding (2); 2 = leading/trailing row pad
-    let fixed = 4 + 2 + name_w + kind_col_w + detail_gap + scrollbar as usize;
+    let fixed = 4 + 2 + name_w + kind_col_w + detail_gap;
     let width = (fixed + detail_w).min(body.width as usize) as u16;
     let height = shown as u16 + 2;
     let detail_room = (width as usize).saturating_sub(fixed);
@@ -478,14 +476,20 @@ pub(super) fn draw_completion(
                 ));
             }
             spans.push(Span::styled(" ", base));
-            if scrollbar {
-                let bar = if thumb.contains(&row) { panel.thumb } else { panel.bg };
-                spans.push(Span::styled(" ", Style::new().bg(bar)));
-            }
             Line::from(spans)
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), inner);
+    if scrollbar {
+        // Draw a slim scroll thumb directly on the right border edge instead of a bulky inner block.
+        let right_x = area.x + area.width - 1;
+        let buf = frame.buffer_mut();
+        for row in thumb {
+            if let Some(cell) = buf.cell_mut((right_x, inner.y + row as u16)) {
+                cell.set_symbol("┃").set_style(Style::new().fg(theme.border_active).bg(panel.bg));
+            }
+        }
+    }
 }
 
 /// IPython's inspect text regrouped for reading: the signature first, then

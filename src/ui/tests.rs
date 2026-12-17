@@ -613,6 +613,7 @@ fn completion_popup_draws_aligned_columns_and_a_scrollbar() {
     let kind_col = col(pop[0], "Variable").or(col(pop[0], "Function"));
     assert!(pop.iter().all(|r| col(r, "Variable").or(col(r, "Function")) == kind_col));
     assert!(pop.iter().any(|r| r.contains("li13")), "selection visible");
+    assert!(pop.iter().any(|r| r.contains('┃')), "border thumb visible");
 }
 
 #[test]

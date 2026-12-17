@@ -260,12 +260,24 @@ fn pump_shell(
         // compiles its first inspect for longer than the wait) lifts that.
         let mut unanswered: Vec<(String, String)> = Vec::new();
         loop {
-            let msg = match kept.pop_front() {
-                Some(msg) => msg,
-                None => match shell_rx.recv().await {
-                    Some(msg) => msg,
+            if kept.is_empty() {
+                match shell_rx.recv().await {
+                    Some(msg) => kept.push_back(msg),
                     None => break,
-                },
+                }
+            }
+            while let Ok(msg) = shell_rx.try_recv() {
+                kept.push_back(msg);
+            }
+            // Keep Execute/Complete/KernelInfo FIFO ahead of background candidate inspects
+            // so `resolve_visible()` never stalls `.` completions or cell runs.
+            let msg = if let Some(idx) = kept
+                .iter()
+                .position(|m| !matches!(m.content, JupyterMessageContent::InspectRequest(_)))
+            {
+                kept.remove(idx).unwrap()
+            } else {
+                kept.pop_front().unwrap()
             };
             let id = msg.header.msg_id.clone();
             let kind = msg.header.msg_type.clone();

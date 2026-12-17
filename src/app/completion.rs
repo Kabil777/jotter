@@ -312,24 +312,74 @@ pub(super) fn wants_ident_completion(line: &str) -> bool {
         && !in_string_or_comment(line)
 }
 
-/// Whether the end of `line` sits inside a string literal or a `#` comment
-/// (Python rules, single-line approximation: triple-quoted strings spanning
-/// lines are not tracked).
+/// Whether the end of `line` sits inside a string literal (outside `{...}`
+/// f-string expressions) or a `#` comment (single-line approximation).
 pub(super) fn in_string_or_comment(line: &str) -> bool {
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars();
+    #[derive(Clone, Copy)]
+    enum State {
+        Code,
+        Str { quote: char, fstring: bool, brace_depth: usize },
+    }
+    let mut state = State::Code;
+    let mut chars = line.chars().peekable();
+    let mut prev_ident_or_prefix = String::new();
     while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(_), '\\') => {
-                chars.next();
+        match &mut state {
+            State::Code => match c {
+                '\'' | '"' => {
+                    let is_f = !prev_ident_or_prefix.is_empty()
+                        && prev_ident_or_prefix.chars().all(|p| matches!(p, 'f' | 'F' | 'r' | 'R'))
+                        && prev_ident_or_prefix.chars().any(|p| matches!(p, 'f' | 'F'));
+                    prev_ident_or_prefix.clear();
+                    state = State::Str { quote: c, fstring: is_f, brace_depth: 0 };
+                }
+                '#' => return true,
+                _ if c.is_ascii_alphabetic() => prev_ident_or_prefix.push(c),
+                _ => prev_ident_or_prefix.clear(),
+            },
+            State::Str { quote, fstring, brace_depth } => {
+                if *brace_depth > 0 {
+                    match c {
+                        '{' => *brace_depth += 1,
+                        '}' => *brace_depth -= 1,
+                        '\'' | '"' if c != *quote => {
+                            // inner string with opposite quote inside `{...}`
+                            let mut closed = false;
+                            while let Some(inner) = chars.next() {
+                                if inner == '\\' {
+                                    chars.next();
+                                } else if inner == c {
+                                    closed = true;
+                                    break;
+                                }
+                            }
+                            if !closed {
+                                return true;
+                            }
+                        }
+                        '#' => return true,
+                        _ => {}
+                    }
+                } else {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '{' if *fstring => {
+                            if chars.peek() == Some(&'{') {
+                                chars.next();
+                            } else {
+                                *brace_depth = 1;
+                            }
+                        }
+                        _ if c == *quote => state = State::Code,
+                        _ => {}
+                    }
+                }
             }
-            (Some(q), c) if c == q => quote = None,
-            (None, '\'' | '"') => quote = Some(c),
-            (None, '#') => return true,
-            _ => {}
         }
     }
-    quote.is_some()
+    matches!(state, State::Str { brace_depth: 0, .. })
 }
 
 impl App {
@@ -483,11 +533,14 @@ impl App {
     }
 
     /// After the editor handled a key: an open (or pending) completion
-    /// filters on what was typed; `.` or 2+ identifier chars auto-open one.
+    /// filters on what was typed; `.` (or backspacing back to `.`) or 2+
+    /// identifier chars auto-open one.
     pub(super) fn after_edit_key(&mut self, key: KeyEvent) {
         if self.completion.is_some() {
             self.refilter();
-            return;
+            if self.completion.is_some() || key.code != KeyCode::Backspace {
+                return;
+            }
         }
         let cfg = crate::config::get();
         let Some(editor) = &self.editor else { return };
@@ -501,11 +554,13 @@ impl App {
         let (row, col) = editor.cursor();
         let offset = char_offset(&source, (row, col));
         let line: String = source.split('\n').nth(row).unwrap_or("").chars().take(col).collect();
-        if (cfg.complete_on_dot && key.code == KeyCode::Char('.') && wants_dot_completion(&line))
-            || matches!(key.code, KeyCode::Char(ch) if is_ident(ch)
-                && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-                && wants_ident_completion(&line))
-        {
+        let dot_trigger = cfg.complete_on_dot
+            && matches!(key.code, KeyCode::Char('.') | KeyCode::Backspace)
+            && wants_dot_completion(&line);
+        let ident_trigger = matches!(key.code, KeyCode::Char(ch) if is_ident(ch)
+            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && wants_ident_completion(&line));
+        if dot_trigger || ident_trigger {
             self.request_completion(source, offset, false);
         }
     }
@@ -923,10 +978,12 @@ mod tests {
 
     #[test]
     fn dot_opens_completion_only_after_names_outside_strings() {
-        for yes in ["np.", "  x.", "f().", "a[0].", "obj.attr."] {
+        for yes in ["np.", "  x.", "f().", "a[0].", "obj.attr.", "f\"{np.", "f'{obj."] {
             assert!(wants_dot_completion(yes), "{yes}");
         }
-        for no in ["1.", "x..", ".", "'np.", "s = \"a.", "# np.", "x = 3."] {
+        for no in
+            ["1.", "x..", ".", "'np.", "s = \"a.", "f\"{{np.", "f\"{x} np.", "# np.", "x = 3."]
+        {
             assert!(!wants_dot_completion(no), "{no}");
         }
         assert!(wants_dot_completion("s = 'a'; np."), "string closed before");

@@ -31,7 +31,7 @@ use crate::editor::{Editor, Mode as EdMode, Outcome};
 /// Per-key RPC budget. A local pipe answers in ~100 µs; hitting this means
 /// nvim sits in a blocking prompt (hit-enter) or is replaying a long macro —
 /// we keep the last known state and resync on the next key.
-const KEY: Duration = Duration::from_millis(250);
+const KEY: Duration = Duration::from_millis(400);
 /// Startup budget: a user config (plugin manager, ...) loads before the
 /// first request is answered (runs on a background thread).
 const SETUP: Duration = Duration::from_secs(10);
