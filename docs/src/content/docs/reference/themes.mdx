@@ -1,21 +1,41 @@
 ---
 title: "Themes"
-description: "Every syntax theme jOtter ships, each on a terminal background that suits it."
+description: "Unified UI + syntax presets, bundled syntax themes, live :theme switching, and custom [ui.colors] tokens."
 ---
 
 import Still from '../../../components/Still.astro';
 
-The [`theme`](/jotter/reference/configuration/#theme) setting configures both jOtter's UI palette (borders, status bar, completion/hint popups) and the syntax-highlighting theme for code cells and fenced code in markdown:
+The [`theme`](/jotter/reference/configuration/#theme) setting controls both jOtter's **UI palette** (cell borders, headers, status bar, completion/hint popups) and **syntax highlighting** for code cells and fenced blocks in markdown:
 
 ```toml title="~/.config/jotter/config.toml"
 theme = "gruvbox-dark"
 ```
 
-Supported unified presets include `"auto"`, `"gruvbox-dark"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`, `"minimal-dark"`, and `"minimal-light"`, alongside bundled syntax themes such as `base16-ocean.dark`, `base16-ocean.light`, `base16-eighties.dark`, `base16-mocha.dark`, `InspiredGitHub`, `Solarized (dark)`, `Solarized (light)`, `gruvbox-light`, and `dracula`.
+Switch themes live inside a session with `:theme <name>`, or override individual UI color tokens under [`[ui.colors]`](/jotter/reference/configuration/#ui-color-overrides) (see [UI configuration](/jotter/reference/ui-configuration/)). Plots automatically [follow your terminal's colours](/jotter/guides/outputs/#plots-in-your-terminals-colours) unless `recolor_plots = false`.
 
-You can also switch themes live with `:theme <name>` or customize individual UI tokens under `[ui.colors]`. Plots [follow the terminal's colours](/jotter/guides/outputs/#plots-in-your-terminals-colours) automatically unless disabled.
+## Unified UI + syntax presets
 
-## Dark
+These presets apply matched colors across both the TUI interface and code syntax:
+
+| Value | UI style | Syntax theme |
+| --- | --- | --- |
+| `"auto"` | Uses your terminal's ANSI palette | Follows `base16-ocean.dark` |
+| `"gruvbox-dark"` *(or `"gruvbox"`)* | Gruvbox Dark palette with mauve borders | `gruvbox-dark` |
+| `"catppuccin-mocha"` *(or `"catppuccin"`)* | Catppuccin Mocha palette | `catppuccin-mocha` |
+| `"tokyo-night"` | Tokyo Night palette | Dark syntax fallback |
+| `"nord"` | Nord arctic palette | `nord` |
+| `"minimal-dark"` | Monochrome dark UI | Dark syntax fallback |
+| `"minimal-light"` | Monochrome light UI | Light syntax fallback |
+
+## Bundled syntax themes
+
+Any theme name shipped by `syntect` or `two-face` also works in `theme` and `:theme <name>` (including `base16-ocean.dark` (default), `base16-ocean.light`, `base16-eighties.dark`, `base16-mocha.dark`, `InspiredGitHub`, `Solarized (dark)`, `Solarized (light)`, `gruvbox-light`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-latte`, `dracula`, `OneHalfDark`, `OneHalfLight`, and `Monokai Extended`).
+
+On light themes (names containing `light`, or `InspiredGitHub`), jOtter automatically uses dark foreground styling for rendered math and light UI chrome (`minimal-light`).
+
+## Gallery
+
+### Dark
 
 <div class="gallery">
   <Still name="theme-ocean-dark" alt="jOtter with the base16-ocean.dark theme" caption="base16-ocean.dark (default)" />
@@ -24,12 +44,10 @@ You can also switch themes live with `:theme <name>` or customize individual UI 
   <Still name="theme-solarized-dark" alt="jOtter with the Solarized (dark) theme" caption="Solarized (dark)" />
 </div>
 
-## Light
+### Light
 
 <div class="gallery">
   <Still name="theme-ocean-light" alt="jOtter with the base16-ocean.light theme" caption="base16-ocean.light" />
   <Still name="theme-inspired-github" alt="jOtter with the InspiredGitHub theme" caption="InspiredGitHub" />
   <Still name="theme-solarized-light" alt="jOtter with the Solarized (light) theme" caption="Solarized (light)" />
 </div>
-
-With a light theme, math is drawn in a dark colour too. The theme name decides that: names containing `light`, and `InspiredGitHub`, count as light.
