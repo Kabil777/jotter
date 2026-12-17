@@ -1,0 +1,131 @@
+---
+title: "UI configuration"
+description: "Complete guide to jOtter's [ui] layout options, [ui.colors] tokens, leader keymaps, image popup mode, and live UI commands."
+---
+
+jOtter lets you configure cell layout, borders, line numbers, themes, fullscreen views, image popups, prefix hint placement, and custom color tokens in `~/.config/jotter/config.toml` (see [Configuration](/jotter/reference/configuration/) for every generated field default).
+
+Run `jotter config` to open the config file in your editor. Any invalid key or typo falls back to defaults and prints a notice in the status bar.
+
+## Full UI example
+
+```toml title="~/.config/jotter/config.toml"
+# Unified syntax + UI theme preset
+theme = "gruvbox-dark"
+
+# Leader prefix key (" " for Space, "\\", ",", ";", or "none")
+leader = " "
+
+[ui]
+# Card layout and borders
+cell_style = "bordered"         # "bordered" | "gutter"
+border_type = "rounded"         # "rounded" | "plain" | "double" | "thick"
+cell_padding = 1                # inner horizontal columns
+cell_vpadding = 1               # inner vertical rows
+cell_gap = 0                    # blank rows between cell cards
+zen_margins = 0                 # outer horizontal margins
+
+# Cell elements and scrolling
+show_line_numbers = true        # 1-based line numbers in code cells
+show_execution_time = true      # duration badge in cell header
+show_marks_sidebar = true       # marks sidebar when marks exist
+center_focused_cell = true      # center selected cell on movement
+fixed_output_window = true      # reserve max_output_rows for outputs
+output_wrap = true              # wrap long lines in output viewer
+
+# Status bar, fullscreen, media, and hint overlays
+status_bar = "full"             # "full" | "minimal" | "hidden"
+fullscreen_layout = "stacked"   # "stacked" | "split"
+fullscreen_on_edit = false      # auto-enter fullscreen when editing
+render_images = true            # show images in outputs
+image_popup = false             # replace inline images with image[1, 2] placeholders
+prefix_hint = "bottom-right"    # "bottom-right" | "bottom-left" | "off"
+
+[ui.colors]
+# Optional per-token hex ("#rrggbb") or ANSI color name overrides
+# accent = "#d3869b"
+# border = "#b16286"
+# border_active = "#d3869b"
+# border_visual = "#d3869b"
+# code = "#83a598"
+# markdown = "#d3869b"
+# raw = "#fabd2f"
+# output = "#ebdbb2"
+# stderr = "#fe8019"
+# error = "#fb4934"
+# muted = "#928374"
+# status_bg = "#1d2021"
+# status_fg = "#ebdbb2"
+# badge_fg = "#1d2021"
+# mark = "#fabd2f"
+# panel_bg = "#282828"
+# panel_sel = "#3c3836"
+```
+
+## Themes and colors
+
+Set [`theme`](/jotter/reference/configuration/#theme) once to style both code syntax highlighting and UI chrome together:
+
+- **Unified presets**: `"auto"`, `"gruvbox-dark"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`, `"minimal-dark"`, `"minimal-light"`
+- **Bundled syntax themes**: `"base16-ocean.dark"`, `"base16-ocean.light"`, `"base16-eighties.dark"`, `"base16-mocha.dark"`, `"InspiredGitHub"`, `"Solarized (dark)"`, `"Solarized (light)"`, `"gruvbox-light"`, `"dracula"`
+
+For fine-grained overrides, see [UI color overrides](/jotter/reference/configuration/#ui-color-overrides) and the [Themes gallery](/jotter/reference/themes/).
+
+## `[ui]` options reference
+
+| Option | Values / Type | Default | What it controls |
+| --- | --- | --- | --- |
+| `cell_style` | `"bordered"` \| `"gutter"` | `"bordered"` | Cell card framing or left gutter bar |
+| `border_type` | `"rounded"` \| `"plain"` \| `"double"` \| `"thick"` | `"rounded"` | Box border drawing characters in bordered mode |
+| `cell_padding` | integer | `1` | Horizontal padding inside cell borders |
+| `cell_vpadding` | integer | `1` | Top and bottom padding rows inside bordered code cells |
+| `cell_gap` | integer | `0` | Blank rows between adjacent cell cards |
+| `zen_margins` | integer | `0` | Extra blank columns on left and right edges |
+| `show_line_numbers` | boolean | `true` | Show 1-based line numbers in code cells |
+| `show_execution_time` | boolean | `true` | Show run duration in executed cell headers |
+| `show_marks_sidebar` | boolean | `true` | Show marks sidebar column when marks exist |
+| `fixed_output_window` | boolean | `true` | Keep output area sized to `max_output_rows` |
+| `output_wrap` | boolean | `true` | Wrap long lines in the fullscreen output viewer |
+| `render_images` | boolean | `true` | Enable image output rendering |
+| `image_popup` | boolean | `false` | Show `image[1, 2]` placeholders and open images in a popup |
+| `center_focused_cell` | boolean | `true` | Center the selected cell when moving between cells |
+| `status_bar` | `"full"` \| `"minimal"` \| `"hidden"` | `"full"` | Bottom status bar density |
+| `fullscreen_layout` | `"stacked"` \| `"split"` | `"stacked"` | Arrangement of source and output in fullscreen mode |
+| `fullscreen_on_edit` | boolean | `false` | Open fullscreen automatically when entering Insert mode |
+| `prefix_hint` | `"bottom-right"` \| `"bottom-left"` \| `"off"` | `"bottom-right"` | Position of the which-key prefix popup |
+
+## Leader keymaps and prefix hints
+
+Set [`leader`](/jotter/reference/configuration/#leader) to `" "` (Space, default), `"\\"`, `","`, `";"`, or `"none"` to disable it. Pressing the leader key opens a corner hint popup (configured by `prefix_hint`) with two-level sub-menus:
+
+| Sub-group | Scope | Examples |
+| --- | --- | --- |
+| `<leader>r` | Quick run | Run selected cell and move down |
+| `<leader><leader>` | Quick run | Run selected cell in place |
+| `<leader>c` | `+cell` | Insert below/above (`a`/`b`), delete (`d`), yank (`y`), paste (`p`/`P`), type (`t`), format (`f`/`F`), merge (`m`), move (`J`/`K`) |
+| `<leader>k` | `+kernel` | Run (`r`), run all (`x`), run above/below (`<`/`>`), restart (`R`), interrupt (`i`), switch kernel (`s`) |
+| `<leader>o` | `+output` | Output menu (`o`), viewer (`v`), hide/show (`h`), clear (`c`/`C`), yank (`y`), image popup (`p`), zoom (`z`), save image (`s`) |
+| `<leader>u` | `+ui` | Fullscreen (`f`), layout (`l`), line numbers (`n`), images (`i`), popup mode (`p`), style (`s`), border (`b`), status bar (`t`) |
+| `<leader>z` | `+view` | Top (`t`), middle (`z`), bottom (`b`), fullscreen (`f`), image zoom (`i`) |
+| `<leader>f` | `+file` | Write (`w`), force write (`W`), quit (`q`), command line (`:`), search (`/`), help (`?`), logs (`L`) |
+
+See [Keybindings](/jotter/reference/keybindings/) for the full chord list, [Running code](/jotter/guides/running-code/) for execution shortcuts, [Outputs](/jotter/guides/outputs/) for image popups and the output viewer, and [Completion](/jotter/guides/completion/) for completion and Normal-mode diagnostics.
+
+## Live `:` commands
+
+Every UI setting can also be toggled or updated live during a session without restarting:
+
+| Command | Effect |
+| --- | --- |
+| `:theme <name>` | Switch unified UI + syntax theme |
+| `:style bordered\|gutter` | Switch cell card framing |
+| `:border rounded\|plain\|double\|thick` | Change cell card border characters |
+| `:status full\|minimal\|hidden` | Change status bar density |
+| `:fullscreen` | Toggle fullscreen cell mode |
+| `:layout stacked\|split` | Switch fullscreen source/output layout |
+| `:output` | Open the output action menu for the selected cell |
+| `:ln` | Toggle line numbers in code cells |
+| `:images` | Toggle rendering images |
+| `:imagepopup` | Toggle `image[n]` placeholder + popup mode |
+| `:hint bottom-right\|bottom-left\|off` | Move or hide the prefix hint popup |
+| `:saveimage` | Save captured images from the selected cell to disk |

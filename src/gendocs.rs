@@ -66,11 +66,12 @@ fn keybindings() -> String {
     s
 }
 
-/// `(field, type, doc)` for each `Config` field, read from the doc comments in
-/// config.rs, so the struct stays the single source of truth.
-fn config_fields() -> Vec<(&'static str, &'static str, String)> {
+/// `(field, type, doc)` for each public field of `struct_name` in `config.rs`,
+/// so the structs remain the single source of truth.
+fn struct_fields(struct_name: &str) -> Vec<(&'static str, &'static str, String)> {
     let src = include_str!("config.rs");
-    let body = src.split("pub struct Config {").nth(1).unwrap_or_default();
+    let marker = format!("pub struct {struct_name} {{");
+    let body = src.split(&marker).nth(1).unwrap_or_default();
     let body = body.split("\n}").next().unwrap_or_default();
     let mut doc = Vec::new();
     let mut fields = Vec::new();
@@ -92,28 +93,51 @@ fn config_fields() -> Vec<(&'static str, &'static str, String)> {
     fields
 }
 
+fn doc_type(ty: &str) -> &'static str {
+    match ty {
+        "bool" => "boolean",
+        "String" | "Option<String>" | "EditorChoice" | "UiThemePreset" | "CellStyle"
+        | "BorderStyle" | "StatusBarMode" | "FullscreenLayout" | "PrefixHint" => "string",
+        "UiConfig" | "UiColors" => "table",
+        "f32" => "number",
+        _ => "integer",
+    }
+}
+
 fn configuration() -> String {
+    use crate::config::UiConfig;
+
     let mut s = page(
         "Configuration",
         "Every option in config.toml, with its type and default.",
         "reference/configuration",
-        "the Config struct in src/config.rs",
+        "the Config, UiConfig, and UiColors structs in src/config.rs",
     );
     s += "jOtter reads `$XDG_CONFIG_HOME/jotter/config.toml` (usually `~/.config/jotter/config.toml`) once at startup; `jotter config` opens it in your editor and reports mistakes when you close it. The file is optional and so is every key: anything missing takes its default. A typo or an unknown key is not silently ignored: jOtter starts with all defaults and shows a warning in the status line.\n\n";
     let defaults = toml::Table::try_from(Config::default()).expect("Config serializes");
+    let ui_defaults = toml::Table::try_from(UiConfig::default()).expect("UiConfig serializes");
     s += "## Defaults\n\nA complete file with every key at its default value:\n\n```toml\n";
     s += &toml::to_string(&Config::default()).expect("Config serializes"); // struct order
     s += "```\n\n## Options\n";
-    for (name, ty, doc) in config_fields() {
-        let ty = match ty {
-            "bool" => "boolean",
-            "String" | "EditorChoice" | "UiThemePreset" => "string",
-            "UiConfig" => "table",
-            "f32" => "number",
-            _ => "integer",
-        };
+    for (name, ty, doc) in struct_fields("Config") {
+        let ty = doc_type(ty);
         let default = defaults.get(name).map(|v| v.to_string()).unwrap_or_default();
         let _ = write!(s, "\n### `{name}`\n\n**Type:** {ty} · **Default:** `{default}`\n\n{doc}\n");
+    }
+    s += "\n## UI options\n\nOptions under `[ui]` control cards, borders, status bar, fullscreen layouts, image popups, and hint menus:\n";
+    for (name, ty, doc) in struct_fields("UiConfig") {
+        let ty = doc_type(ty);
+        let default = ui_defaults.get(name).map(|v| v.to_string()).unwrap_or_default();
+        let _ =
+            write!(s, "\n### `ui.{name}`\n\n**Type:** {ty} · **Default:** `{default}`\n\n{doc}\n");
+    }
+    s += "\n## UI color overrides\n\nOptional per-token overrides under `[ui.colors]`. Any hex color (`\"#89b4fa\"`) or ANSI color name (`\"cyan\"`, `\"dark_gray\"`) overrides the selected theme preset:\n";
+    for (name, ty, doc) in struct_fields("UiColors") {
+        let ty = doc_type(ty);
+        let _ = write!(
+            s,
+            "\n### `ui.colors.{name}`\n\n**Type:** {ty} · **Default:** `unset`\n\n{doc}\n"
+        );
     }
     s
 }
@@ -155,16 +179,25 @@ fn cli(cmd: &mut clap::Command) -> String {
 mod tests {
     use super::*;
 
-    /// A new Config field without a doc comment (or a parser miss) fails here.
+    /// A new Config, UiConfig, or UiColors field without a doc comment (or a parser miss) fails here.
     #[test]
     fn every_config_field_is_documented() {
+        let check = |struct_name: &str, expected_keys: Option<Vec<String>>| {
+            let fields = struct_fields(struct_name);
+            assert!(!fields.is_empty(), "{struct_name} parsed zero fields");
+            if let Some(expected) = expected_keys {
+                let mut names: Vec<_> = fields.iter().map(|f| f.0).collect();
+                names.sort_unstable();
+                assert_eq!(names, expected.iter().map(String::as_str).collect::<Vec<_>>());
+            }
+            for (name, _, doc) in fields {
+                assert!(!doc.is_empty(), "{struct_name} field `{name}` has no doc comment");
+            }
+        };
         let defaults = toml::Table::try_from(Config::default()).unwrap();
-        let fields = config_fields();
-        let mut names: Vec<_> = fields.iter().map(|f| f.0).collect();
-        names.sort_unstable(); // Table is a BTreeMap
-        assert_eq!(names, defaults.keys().map(String::as_str).collect::<Vec<_>>());
-        for (name, _, doc) in fields {
-            assert!(!doc.is_empty(), "config field `{name}` has no doc comment");
-        }
+        let ui_defaults = toml::Table::try_from(crate::config::UiConfig::default()).unwrap();
+        check("Config", Some(defaults.keys().cloned().collect()));
+        check("UiConfig", Some(ui_defaults.keys().cloned().collect()));
+        check("UiColors", None);
     }
 }

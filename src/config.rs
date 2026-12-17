@@ -103,22 +103,39 @@ pub enum PrefixHint {
 #[derive(Deserialize, Serialize, Debug, Default, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiColors {
+    /// Primary UI accent color used for titles, prompts, and highlights.
     pub accent: Option<String>,
+    /// Border color for unfocused cells and panels.
     pub border: Option<String>,
+    /// Border color for the focused cell.
     pub border_active: Option<String>,
+    /// Border color for visually selected cells (`V`).
     pub border_visual: Option<String>,
+    /// Accent color for code cell headers and indicators.
     pub code: Option<String>,
+    /// Accent color for markdown cell headers.
     pub markdown: Option<String>,
+    /// Accent color for raw/LaTeX cell headers.
     pub raw: Option<String>,
+    /// Color for the bold `output` divider label and primary output framing.
     pub output: Option<String>,
+    /// Color for `stderr` output text and labels.
     pub stderr: Option<String>,
+    /// Color for tracebacks and inline diagnostic error (`■`) messages.
     pub error: Option<String>,
+    /// Secondary muted text color (line numbers, dividers, hints).
     pub muted: Option<String>,
+    /// Status bar background color.
     pub status_bg: Option<String>,
+    /// Status bar foreground text color.
     pub status_fg: Option<String>,
+    /// Foreground text color inside solid mode badges (`VIEW`, `NORMAL`, `INSERT`).
     pub badge_fg: Option<String>,
+    /// Color for cell marks (`ma`, sidebar marks).
     pub mark: Option<String>,
+    /// Background fill color for floating panels (completion, output menu, which-key).
     pub panel_bg: Option<String>,
+    /// Highlight background color for the selected row inside floating panels.
     pub panel_sel: Option<String>,
 }
 

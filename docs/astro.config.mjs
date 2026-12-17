@@ -56,6 +56,7 @@ export default defineConfig({
           items: [
             'reference/keybindings',
             'reference/configuration',
+            'reference/ui-configuration',
             'reference/themes',
             'reference/cli',
             'reference/files',
