@@ -337,7 +337,11 @@ impl CellBlock {
             (0, 0, true)
         } else if len > cap {
             (self.win_start(), cap, true)
-        } else if len > 0 && self.rows.2 == 0 && crate::config::get().ui.fixed_output_window && cap > 0 {
+        } else if len > 0
+            && self.rows.2 == 0
+            && crate::config::get().ui.fixed_output_window
+            && cap > 0
+        {
             (0, cap, false)
         } else {
             (0, len, false)

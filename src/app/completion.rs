@@ -52,7 +52,7 @@ pub struct Completion {
     /// cursor while typing filters).
     pub(super) start: usize,
     pub(super) end: usize,
-    /// Tab (a single match applies directly) vs auto-open on `.` (never
+    /// Tab (a single match applies directly) vs auto-open on `.` / typing (never
     /// inserts on its own).
     pub(super) explicit: bool,
     /// Request time, for the latency in the debug log.
@@ -103,6 +103,89 @@ pub(super) fn splice(source: &str, start: usize, end: usize, text: &str) -> (Str
     let head: String = source.chars().take(start).collect();
     let tail: String = source.chars().skip(end.max(start)).collect();
     (format!("{head}{text}{tail}"), start + text.chars().count())
+}
+
+fn char_eq_fold(a: char, b: char) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(&b)
+    } else {
+        a.to_lowercase().eq(b.to_lowercase())
+    }
+}
+
+/// Fuzzy subsequence match of `query` against `candidate`. Returns
+/// `(score, matched_char_indices)` ordered prefix > boundary > substring > subsequence.
+pub fn fuzzy_match(query: &str, candidate: &str) -> Option<(i32, Vec<usize>)> {
+    let q: Vec<char> = query.chars().collect();
+    if q.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let cand: Vec<char> = candidate.chars().collect();
+    if q.len() > cand.len() {
+        return None;
+    }
+    let is_boundary = |i: usize| {
+        i == 0 || cand[i - 1] == '_' || (cand[i].is_uppercase() && !cand[i - 1].is_uppercase())
+    };
+    let mut best_contig: Option<(i32, usize)> = None;
+    for start in 0..=cand.len() - q.len() {
+        if (0..q.len()).all(|j| char_eq_fold(cand[start + j], q[j])) {
+            let exact_case = (0..q.len()).all(|j| cand[start + j] == q[j]);
+            let tier = if start == 0 {
+                30_000
+            } else if is_boundary(start) {
+                22_000 - (start as i32) * 4
+            } else {
+                20_000 - (start as i32) * 4
+            };
+            let score = tier + if exact_case { 200 } else { 0 };
+            if best_contig.is_none_or(|(bs, _)| score > bs) {
+                best_contig = Some((score, start));
+            }
+            if start == 0 && exact_case {
+                break;
+            }
+        }
+    }
+    if let Some((score, start)) = best_contig {
+        return Some((score, (start..start + q.len()).collect()));
+    }
+    let mut indices = Vec::with_capacity(q.len());
+    let mut qi = 0;
+    let mut exact_case = true;
+    for (ci, &cc) in cand.iter().enumerate() {
+        if char_eq_fold(cc, q[qi]) {
+            if cc != q[qi] {
+                exact_case = false;
+            }
+            indices.push(ci);
+            qi += 1;
+            if qi == q.len() {
+                break;
+            }
+        }
+    }
+    if qi < q.len() {
+        return None;
+    }
+    let mut score = 10_000 - (indices[0] as i32) * 4;
+    for (pos, &idx) in indices.iter().enumerate() {
+        if is_boundary(idx) {
+            score += 50;
+        }
+        if pos > 0 {
+            let gap = idx - indices[pos - 1] - 1;
+            if gap == 0 {
+                score += 20;
+            } else {
+                score -= (gap as i32) * 8;
+            }
+        }
+    }
+    if exact_case {
+        score += 200;
+    }
+    Some((score, indices))
 }
 
 /// (kind, detail) from IPython inspect text (ANSI-colored sections like
@@ -219,6 +302,16 @@ pub(super) fn wants_dot_completion(line: &str) -> bool {
     (after_name || after_call) && !in_string_or_comment(head)
 }
 
+/// `line` (text before the cursor) just got an identifier char that should
+/// auto-open completion: trailing token is at least 2 identifier chars, does
+/// not start with a digit, and is outside strings/comments.
+pub(super) fn wants_ident_completion(line: &str) -> bool {
+    let tok: String = line.chars().rev().take_while(|&c| is_ident(c)).collect();
+    tok.chars().count() >= 2
+        && tok.chars().last().is_some_and(|c| !c.is_ascii_digit())
+        && !in_string_or_comment(line)
+}
+
 /// Whether the end of `line` sits inside a string literal or a `#` comment
 /// (Python rules, single-line approximation: triple-quoted strings spanning
 /// lines are not tracked).
@@ -260,7 +353,10 @@ impl App {
                     self.accept_completion(c.start, c.end, &c.items[c.sel].text);
                     return true;
                 }
-                KeyCode::Esc if n > 0 => self.completion = None,
+                KeyCode::Esc => {
+                    self.completion = None;
+                    return false;
+                }
                 KeyCode::Char(ch) if is_ident(ch) && !ctrl => return false, // filters on
                 KeyCode::Backspace => return false,
                 KeyCode::Tab => {} // pending request: ask again below
@@ -387,7 +483,7 @@ impl App {
     }
 
     /// After the editor handled a key: an open (or pending) completion
-    /// filters on what was typed; a `.` after a name auto-opens one.
+    /// filters on what was typed; `.` or 2+ identifier chars auto-open one.
     pub(super) fn after_edit_key(&mut self, key: KeyEvent) {
         if self.completion.is_some() {
             self.refilter();
@@ -395,9 +491,7 @@ impl App {
         }
         let cfg = crate::config::get();
         let Some(editor) = &self.editor else { return };
-        if !(cfg.complete_on_dot
-            && key.code == KeyCode::Char('.')
-            && editor.mode() == ModeKind::Insert
+        if !(editor.mode() == ModeKind::Insert
             && crate::ui::notebook_language(&self.notebook) == "python"
             && self.notebook.cells.get(self.selected).is_some_and(|c| c.cell_type == "code"))
         {
@@ -407,7 +501,11 @@ impl App {
         let (row, col) = editor.cursor();
         let offset = char_offset(&source, (row, col));
         let line: String = source.split('\n').nth(row).unwrap_or("").chars().take(col).collect();
-        if wants_dot_completion(&line) {
+        if (cfg.complete_on_dot && key.code == KeyCode::Char('.') && wants_dot_completion(&line))
+            || matches!(key.code, KeyCode::Char(ch) if is_ident(ch)
+                && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+                && wants_ident_completion(&line))
+        {
             self.request_completion(source, offset, false);
         }
     }
@@ -431,8 +529,21 @@ impl App {
             return;
         }
         let typed: String = source.chars().skip(c.start).take(cur - c.start).collect();
-        c.items = c.all.iter().filter(|m| m.text.starts_with(&typed)).cloned().collect();
-        if c.items.is_empty() {
+        let query = typed.trim_start_matches('.');
+        if query.is_empty() {
+            c.items = c.all.clone();
+        } else {
+            let mut scored: Vec<(i32, usize)> = c
+                .all
+                .iter()
+                .enumerate()
+                .filter_map(|(i, m)| fuzzy_match(query, m.label()).map(|(s, _)| (s, i)))
+                .collect();
+            scored.sort_by_key(|a| std::cmp::Reverse(a.0));
+            c.items = scored.into_iter().map(|(_, i)| c.all[i].clone()).collect();
+        }
+        if c.items.is_empty() || (!c.explicit && c.items.len() == 1 && c.items[0].label() == query)
+        {
             self.completion = None;
         } else {
             c.sel = c.sel.min(c.items.len() - 1);
@@ -819,5 +930,136 @@ mod tests {
             assert!(!wants_dot_completion(no), "{no}");
         }
         assert!(wants_dot_completion("s = 'a'; np."), "string closed before");
+    }
+
+    #[test]
+    fn fuzzy_match_ranks_and_highlights_matched_characters() {
+        assert_eq!(fuzzy_match("re", "require").unwrap().1, vec![0, 1]);
+        assert_eq!(fuzzy_match("re", "prepend").unwrap().1, vec![1, 2]);
+        assert_eq!(fuzzy_match("re", "forline~").unwrap().1, vec![2, 6]);
+        assert!(fuzzy_match("re", "xyz").is_none());
+
+        let mut app = one_cell_app("fuzzy");
+        app.notebook.cells[0].source = "r".into();
+        app.open_editor(false);
+        app.editor.as_mut().unwrap().append_end();
+        app.completion = Some(Completion {
+            request: "qf".into(),
+            source: "r".into(),
+            all: Vec::new(),
+            items: Vec::new(),
+            sel: 0,
+            start: 0,
+            end: 1,
+            explicit: false,
+            asked: Instant::now(),
+            at: 1,
+            replied: false,
+            jedi_retry: false,
+            top: 0,
+            detail_reqs: HashMap::new(),
+        });
+        app.apply_kernel_event(Event::Complete {
+            parent: "qf".into(),
+            matches: vec![
+                "forline~".into(),
+                "prepend".into(),
+                "repo".into(),
+                "require".into(),
+                "lreq~".into(),
+            ],
+            start: 0,
+            types: HashMap::new(),
+        });
+        // Typing `e` narrows/re-ranks: prefix `re...` > substring `...re...` > subsequence `r...e`
+        app.on_key(key('e'));
+        assert_eq!(labels(&app), ["repo", "require", "prepend", "lreq~", "forline~"]);
+    }
+
+    #[test]
+    fn ident_trigger_enter_accepts_and_esc_switches_to_normal() {
+        assert!(wants_ident_completion("pr"));
+        assert!(wants_ident_completion("np.li"));
+        assert!(!wants_ident_completion("p"));
+        assert!(!wants_ident_completion("12"));
+        assert!(!wants_ident_completion("# pr"));
+        assert!(!wants_ident_completion("'pr"));
+
+        // Auto-opened single match (e.g. `im` -> `["import"]`): Enter accepts `import`.
+        let mut app = one_cell_app("autoid");
+        app.notebook.cells[0].source = "im".into();
+        app.open_editor(false);
+        app.editor.as_mut().unwrap().append_end();
+        app.completion = Some(Completion {
+            request: "qa".into(),
+            source: "im".into(),
+            all: Vec::new(),
+            items: Vec::new(),
+            sel: 0,
+            start: 0,
+            end: 2,
+            explicit: false,
+            asked: Instant::now(),
+            at: 2,
+            replied: false,
+            jedi_retry: false,
+            top: 0,
+            detail_reqs: HashMap::new(),
+        });
+        app.apply_kernel_event(Event::Complete {
+            parent: "qa".into(),
+            matches: vec!["import".into()],
+            start: 0,
+            types: HashMap::new(),
+        });
+        assert_eq!(labels(&app), ["import"]);
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.completion.is_none());
+        assert_eq!(app.editor.as_ref().unwrap().source(), "import");
+
+        // Typing the exact matching word closes the auto-popup so Enter inserts a newline.
+        app.editor = None;
+        app.notebook.cells[0].source = "impor".into();
+        app.open_editor(false);
+        app.editor.as_mut().unwrap().append_end();
+        app.completion = Some(Completion {
+            request: "qb".into(),
+            source: "impor".into(),
+            all: Vec::new(),
+            items: Vec::new(),
+            sel: 0,
+            start: 0,
+            end: 5,
+            explicit: false,
+            asked: Instant::now(),
+            at: 5,
+            replied: false,
+            jedi_retry: false,
+            top: 0,
+            detail_reqs: HashMap::new(),
+        });
+        app.apply_kernel_event(Event::Complete {
+            parent: "qb".into(),
+            matches: vec!["import".into()],
+            start: 0,
+            types: HashMap::new(),
+        });
+        app.on_key(key('t'));
+        assert!(app.completion.is_none());
+        app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert_eq!(app.editor.as_ref().unwrap().source(), "import\n");
+
+        // Esc in Insert mode closes completion AND leaves Insert mode to Normal mode in one key.
+        let mut app = one_cell_app("esc");
+        app.notebook.cells[0].source = "pr".into();
+        app.open_editor(true);
+        app.editor.as_mut().unwrap().append_end();
+        assert_eq!(app.editor.as_ref().unwrap().mode(), ModeKind::Insert);
+        let mut c = Completion::for_test(0, 2);
+        c.push_for_test("print", "function", "");
+        app.completion = Some(c);
+        app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.completion.is_none());
+        assert_eq!(app.editor.as_ref().unwrap().mode(), ModeKind::Normal);
     }
 }

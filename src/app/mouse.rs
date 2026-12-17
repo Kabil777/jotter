@@ -32,7 +32,12 @@ impl App {
                 }
                 return;
             }
-            Some(Overlay::Debug(_) | Overlay::Zoom(_) | Overlay::OutputMenu(_)) => return,
+            Some(
+                Overlay::Debug(_)
+                | Overlay::Zoom(_)
+                | Overlay::ImagePopup(_)
+                | Overlay::OutputMenu(_),
+            ) => return,
             None if self.confirm.is_some() => return,
             None => {}
         }
@@ -139,7 +144,9 @@ impl App {
                 } else {
                     0
                 };
-                let left = crate::ui::chrome_left(self.cell_style, crate::config::get().ui.cell_padding) + ln_w;
+                let left =
+                    crate::ui::chrome_left(self.cell_style, crate::config::get().ui.cell_padding)
+                        + ln_w;
                 let col = col0 + (x - body.x).saturating_sub(left) as usize;
                 match &mut self.editor {
                     Some(editor) => editor.click(row, col, double),
@@ -148,7 +155,7 @@ impl App {
                             return;
                         };
                         let source = cell.source.clone();
-                        let mut editor = self.make_backend(&source);
+                        let mut editor = self.make_backend(&source, false);
                         editor.click(row, col, double);
                         self.editor = Some(editor);
                     }

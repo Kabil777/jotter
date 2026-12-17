@@ -63,6 +63,10 @@ pub enum Event {
     LanguageInfo(Value),
     /// Human-readable status (launch errors, ...).
     Info(String),
+    /// Background warmup finished; wake the event loop for a redraw.
+    Redraw,
+    /// Active-cell inline diagnostics (syntax errors & lint warnings).
+    Diagnostics { epoch: u64, cell_id: String, source: String, items: Vec<crate::app::Diagnostic> },
 }
 
 pub struct Kernel {

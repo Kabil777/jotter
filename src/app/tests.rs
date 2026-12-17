@@ -318,6 +318,8 @@ fn run_all_follows_the_running_cell_until_manual_movement() {
 fn space_runs_x_runs_all_ctrl_r_redoes() {
     let mut app = one_cell_app("keys");
     app.on_key(key(' '));
+    assert_eq!(app.pending, Some(Prefix::Leader));
+    app.on_key(key(' '));
     assert_eq!(app.message.as_deref(), Some("no kernel — R to (re)start one"));
     app.on_key(key('a'));
     app.on_key(key('u'));
@@ -843,4 +845,156 @@ fn fullscreen_and_output_menu_key_flows() {
     assert_eq!(app.cell_style, crate::config::CellStyle::Gutter);
     app.ex_command("status minimal");
     assert_eq!(app.status_bar, crate::config::StatusBarMode::Minimal);
+}
+
+#[test]
+fn pending_or_missing_nvim_falls_back_to_builtin_insert_without_blocking() {
+    let mut app = one_cell_app("nvim-fallback");
+    app.use_nvim = true;
+    // Still loading in background: falls back to builtin immediately and honors insert mode.
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    app.nvim_spawn = Some(std::thread::spawn(move || {
+        let _ = rx.recv();
+        Err(anyhow::anyhow!("cancelled"))
+    }));
+    app.open_editor(true);
+    let ed = app.editor.as_ref().unwrap();
+    assert!(ed.is_builtin());
+    assert_eq!(ed.mode(), ModeKind::Insert);
+    assert!(app.message.as_deref().unwrap().contains("nvim still loading"));
+    app.commit_editor();
+    let _ = tx.send(());
+    if let Some(h) = app.nvim_spawn.take() {
+        let _ = h.join();
+    }
+
+    // No session yet (e.g. after reload): spawns in background and opens builtin.
+    app.open_editor(true);
+    let ed = app.editor.as_ref().unwrap();
+    assert!(ed.is_builtin());
+    assert_eq!(ed.mode(), ModeKind::Insert);
+    assert!(app.nvim_spawn.is_some());
+    assert!(app.use_nvim);
+    if let Some(h) = app.nvim_spawn.take() {
+        let _ = h.join();
+    }
+}
+
+#[test]
+fn image_popup_toggle_and_navigation() {
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR4nGNgAAIAAAUAAXpeqz8AAAAASUVORK5CYII=";
+    let mut app = one_cell_app("imgpop-keys");
+    app.notebook.cells[0].outputs = Some(vec![
+        serde_json::json!({"output_type": "display_data", "metadata": {}, "data": {"image/png": PNG}}),
+        serde_json::json!({"output_type": "display_data", "metadata": {}, "data": {"image/png": PNG}}),
+    ]);
+    #[allow(deprecated)]
+    let picker = ratatui_image::picker::Picker::from_fontsize(ratatui_image::FontSize::new(8, 16));
+    app.rendered.set_picker(Some(picker));
+
+    // gp and :imagepopup toggle image_popup
+    assert!(!app.image_popup);
+    app.on_key(key('g'));
+    app.on_key(key('p'));
+    assert!(app.image_popup);
+    app.ex_command("imagepopup");
+    assert!(!app.image_popup);
+
+    // O -> p opens the popup menu item directly
+    app.on_key(key('O'));
+    assert!(matches!(app.overlay, Some(Overlay::OutputMenu(_))));
+    app.on_key(key('p'));
+    let Some(Overlay::ImagePopup(p)) = &app.overlay else {
+        panic!("expected ImagePopup overlay");
+    };
+    assert_eq!(p.images.len(), 2);
+    assert_eq!(p.selected, 0);
+
+    // 2 jumps to second image, k goes back to first, z zooms fullscreen
+    app.on_key(key('2'));
+    let Some(Overlay::ImagePopup(p)) = &app.overlay else { panic!() };
+    assert_eq!(p.selected, 1);
+    app.on_key(key('k'));
+    let Some(Overlay::ImagePopup(p)) = &app.overlay else { panic!() };
+    assert_eq!(p.selected, 0);
+    app.on_key(key('z'));
+    assert!(matches!(app.overlay, Some(Overlay::Zoom(_))));
+}
+
+#[test]
+fn leader_key_actions_cancel_and_custom_leader() {
+    use crate::config::PrefixHint;
+
+    let mut app = one_cell_app("leader");
+    assert_eq!(app.leader, Some(' '));
+    assert_eq!(app.prefix_hint, PrefixHint::BottomRight);
+
+    // Space sets Prefix::Leader; Esc cancels it.
+    app.on_key(key(' '));
+    assert_eq!(app.pending, Some(Prefix::Leader));
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.pending, None);
+    assert!(app.message.is_none());
+
+    // <leader>u -> n toggles line numbers, <leader>u -> f toggles fullscreen,
+    // <leader>o -> o opens output menu; Esc cancels LeaderSub cleanly.
+    let before_ln = app.show_line_numbers;
+    app.on_key(key(' '));
+    app.on_key(key('u'));
+    assert_eq!(app.pending, Some(Prefix::LeaderSub('u')));
+    app.on_key(key('n'));
+    assert_eq!(app.show_line_numbers, !before_ln);
+    app.on_key(key(' '));
+    app.on_key(key('u'));
+    assert_eq!(app.pending, Some(Prefix::LeaderSub('u')));
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.pending, None);
+    app.on_key(key(' '));
+    app.on_key(key('u'));
+    app.on_key(key('f'));
+    assert!(app.fullscreen);
+    app.on_key(key(' '));
+    app.on_key(key('u'));
+    app.on_key(key('f'));
+    assert!(!app.fullscreen);
+
+    app.on_key(key(' '));
+    app.on_key(key('o'));
+    assert_eq!(app.pending, Some(Prefix::LeaderSub('o')));
+    app.on_key(key('o'));
+    assert!(matches!(app.overlay, Some(Overlay::OutputMenu(_))));
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.overlay.is_none());
+
+    // <leader>r (Space + r) runs current cell and moves selection down.
+    app.on_key(key('a')); // adds cell 1 (empty code cell); note a creates & selects cell 1
+    app.on_key(key('k')); // back to cell 0
+    assert_eq!(app.selected, 0);
+    app.message = None;
+    app.on_key(key(' '));
+    app.on_key(key('r'));
+    assert_eq!(app.selected, 1);
+    assert_eq!(app.message.as_deref(), Some("no kernel — R to (re)start one"));
+
+    // :hint updates prefix_hint corner/visibility.
+    app.ex_command("hint bottom-left");
+    assert_eq!(app.prefix_hint, PrefixHint::BottomLeft);
+    app.ex_command("hint off");
+    assert_eq!(app.prefix_hint, PrefixHint::Off);
+    app.ex_command("hint");
+    assert_eq!(app.prefix_hint, PrefixHint::BottomRight);
+
+    // Non-Space leader restores standalone Space -> run_cell.
+    app.leader = Some('\\');
+    app.message = None;
+    app.on_key(key(' '));
+    assert_eq!(app.pending, None);
+    assert_eq!(app.message.as_deref(), Some("no kernel — R to (re)start one"));
+
+    app.on_key(key('\\'));
+    assert_eq!(app.pending, Some(Prefix::Leader));
+    app.on_key(key('u'));
+    assert_eq!(app.pending, Some(Prefix::LeaderSub('u')));
+    app.on_key(key('n'));
+    assert_eq!(app.show_line_numbers, before_ln);
 }

@@ -5,11 +5,15 @@ description: "Every syntax theme jOtter ships, each on a terminal background tha
 
 import Still from '../../../components/Still.astro';
 
-The [`theme`](/jotter/reference/configuration/#theme) setting picks the syntax-highlighting theme for code cells and fenced code in markdown. The rest of jOtter's interface uses your terminal's own colours, and plots [follow the terminal's colours](/jotter/guides/outputs/#plots-in-your-terminals-colours) too, so pick a theme that suits your terminal's background:
+The [`theme`](/jotter/reference/configuration/#theme) setting configures both jOtter's UI palette (borders, status bar, completion/hint popups) and the syntax-highlighting theme for code cells and fenced code in markdown:
 
 ```toml title="~/.config/jotter/config.toml"
-theme = "base16-ocean.light"
+theme = "gruvbox-dark"
 ```
+
+Supported unified presets include `"auto"`, `"gruvbox-dark"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`, `"minimal-dark"`, and `"minimal-light"`, alongside bundled syntax themes such as `base16-ocean.dark`, `base16-ocean.light`, `base16-eighties.dark`, `base16-mocha.dark`, `InspiredGitHub`, `Solarized (dark)`, `Solarized (light)`, `gruvbox-light`, and `dracula`.
+
+You can also switch themes live with `:theme <name>` or customize individual UI tokens under `[ui.colors]`. Plots [follow the terminal's colours](/jotter/guides/outputs/#plots-in-your-terminals-colours) automatically unless disabled.
 
 ## Dark
 

@@ -43,6 +43,7 @@ impl App {
         if self.selected != before {
             self.exec.follow = false; // manual movement ends run-all following
         }
+        self.schedule_diagnostics();
         action
     }
 
@@ -102,7 +103,7 @@ impl App {
                     scroll.is_some()
                 }
                 Overlay::OutputMenu(menu) => {
-                    const ITEMS: usize = 7;
+                    const ITEMS: usize = 8;
                     let mut action_idx = None;
                     let mut close = false;
                     match key.code {
@@ -117,9 +118,10 @@ impl App {
                         KeyCode::Char('o') => action_idx = Some(1),
                         KeyCode::Char('Y') => action_idx = Some(2),
                         KeyCode::Char('c') => action_idx = Some(3),
-                        KeyCode::Char('z') => action_idx = Some(4),
-                        KeyCode::Char('s') => action_idx = Some(5),
-                        KeyCode::Char('i') => action_idx = Some(6),
+                        KeyCode::Char('p') => action_idx = Some(4),
+                        KeyCode::Char('z') => action_idx = Some(5),
+                        KeyCode::Char('s') => action_idx = Some(6),
+                        KeyCode::Char('i') => action_idx = Some(7),
                         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('O') => {
                             close = true;
                         }
@@ -139,21 +141,63 @@ impl App {
                             }
                             2 => return self.yank_output(),
                             3 => self.clear_outputs(self.selected..self.selected + 1),
-                            4 if has_image => {
-                                self.overlay = self
-                                    .notebook
-                                    .cells
-                                    .get(self.selected)
-                                    .and_then(|c| self.rendered.zoom_image(c, self.view.body))
-                                    .map(Overlay::Zoom);
-                            }
-                            4 | 6 if !has_image => {
+                            4 if has_image => self.open_image_popup(),
+                            5 if has_image => self.open_zoom_image(),
+                            4 | 5 | 7 if !has_image => {
                                 self.message = Some("no image output in this cell".into());
                             }
-                            5 => self.save_output_text(),
-                            6 => self.save_output_image(),
+                            6 => self.save_output_text(),
+                            7 => self.save_output_image_at(self.selected, 0),
                             _ => {}
                         }
+                    }
+                    return Action::None;
+                }
+                Overlay::ImagePopup(popup) => {
+                    let n = popup.images.len();
+                    let mut zoom_cur = None;
+                    let mut save_cur = None;
+                    let mut close = false;
+                    match key.code {
+                        KeyCode::Left
+                        | KeyCode::Char('h' | 'k' | 'p')
+                        | KeyCode::Up
+                        | KeyCode::BackTab
+                            if n > 0 =>
+                        {
+                            popup.selected = (popup.selected + n - 1) % n;
+                        }
+                        KeyCode::Right
+                        | KeyCode::Char('l' | 'j' | 'n')
+                        | KeyCode::Down
+                        | KeyCode::Tab
+                            if n > 0 =>
+                        {
+                            popup.selected = (popup.selected + 1) % n;
+                        }
+                        KeyCode::Char(c @ '1'..='9') => {
+                            let idx = (c as usize) - ('1' as usize);
+                            if idx < n {
+                                popup.selected = idx;
+                            }
+                        }
+                        KeyCode::Char('z') if n > 0 => {
+                            let item = &popup.images[popup.selected];
+                            zoom_cur = self.rendered.fit_protocol(&item.img, self.view.body);
+                        }
+                        KeyCode::Char('s') if n > 0 => {
+                            save_cur = Some((popup.cell, popup.selected));
+                        }
+                        KeyCode::Esc | KeyCode::Char('q') => close = true,
+                        _ => {}
+                    }
+                    if let Some(proto) = zoom_cur {
+                        self.overlay = Some(Overlay::Zoom(proto));
+                        self.message = Some("zoom — any key closes".into());
+                    } else if let Some((cell, idx)) = save_cur {
+                        self.save_output_image_at(cell, idx);
+                    } else if close {
+                        self.overlay = None;
                     }
                     return Action::None;
                 }
@@ -181,14 +225,8 @@ impl App {
                         }
                         KeyCode::Char('l') | KeyCode::Right => view.x += LOG_HSTEP,
                         KeyCode::Char('Y') => return self.yank_output(),
-                        KeyCode::Char('z') => {
-                            self.overlay = self
-                                .notebook
-                                .cells
-                                .get(self.selected)
-                                .and_then(|c| self.rendered.zoom_image(c, self.view.body))
-                                .map(Overlay::Zoom);
-                        }
+                        KeyCode::Char('p') => self.open_image_popup(),
+                        KeyCode::Char('z') => self.open_zoom_image(),
                         KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
                         _ => {
                             if let Some(d) = scroll {
@@ -248,6 +286,7 @@ impl App {
                 self.after_edit_key(key);
                 self.update_signature(key);
             }
+            self.schedule_diagnostics();
             return Action::None;
         }
         self.on_key_notebook(key)
@@ -437,6 +476,11 @@ impl App {
                 match preset {
                     Some(p) => {
                         self.ui_theme = p;
+                        let syntax = match p {
+                            UiThemePreset::Auto => crate::config::get().theme.as_str(),
+                            _ => arg,
+                        };
+                        self.rendered.set_syntax_theme(syntax, &self.notebook);
                         self.message = Some(format!("UI theme: {arg}"));
                     }
                     None => {
@@ -465,7 +509,11 @@ impl App {
                         };
                         self.message = Some(format!(
                             "cell style: {}",
-                            if self.cell_style == CellStyle::Bordered { "bordered" } else { "gutter" }
+                            if self.cell_style == CellStyle::Bordered {
+                                "bordered"
+                            } else {
+                                "gutter"
+                            }
                         ));
                     }
                     _ => self.message = Some("styles: bordered, gutter".into()),
@@ -511,26 +559,13 @@ impl App {
                     _ => self.message = Some("status modes: full, minimal, hidden".into()),
                 }
             }
-            ("fullscreen" | "fs", "") => {
-                self.fullscreen = !self.fullscreen;
-                self.view.scroll = 0;
-                self.message = Some(if self.fullscreen {
-                    "fullscreen cell — zl toggles layout, zf or Esc exits".into()
-                } else {
-                    "exited fullscreen".into()
-                });
-            }
+            ("fullscreen" | "fs", "") => self.toggle_fullscreen(),
             ("layout", arg) => {
                 use crate::config::FullscreenLayout;
                 match arg {
                     "stacked" => self.fullscreen_layout = FullscreenLayout::Stacked,
                     "split" => self.fullscreen_layout = FullscreenLayout::Split,
-                    "" => {
-                        self.fullscreen_layout = match self.fullscreen_layout {
-                            FullscreenLayout::Stacked => FullscreenLayout::Split,
-                            FullscreenLayout::Split => FullscreenLayout::Stacked,
-                        };
-                    }
+                    "" => return self.toggle_fullscreen_layout(),
                     _ => {
                         self.message = Some("layouts: stacked, split".into());
                         return;
@@ -542,9 +577,34 @@ impl App {
                 });
             }
             ("output", "") => self.open_output_menu(),
+            ("hint" | "prefixhint", arg) => {
+                use crate::config::PrefixHint;
+                match arg {
+                    "bottom-right" | "right" | "br" => {
+                        self.prefix_hint = PrefixHint::BottomRight;
+                    }
+                    "bottom-left" | "left" | "bl" => {
+                        self.prefix_hint = PrefixHint::BottomLeft;
+                    }
+                    "off" | "none" => {
+                        self.prefix_hint = PrefixHint::Off;
+                    }
+                    "" => return self.cycle_prefix_hint(),
+                    _ => {
+                        self.message = Some("prefix hint: bottom-right, bottom-left, off".into());
+                        return;
+                    }
+                }
+                self.message = Some(match self.prefix_hint {
+                    PrefixHint::BottomRight => "prefix hint: bottom-right".into(),
+                    PrefixHint::BottomLeft => "prefix hint: bottom-left".into(),
+                    PrefixHint::Off => "prefix hint: off".into(),
+                });
+            }
             ("ln" | "number" | "linenumbers", "") => self.toggle_line_numbers(),
             ("images", "") => self.toggle_render_images(),
-            ("saveimage" | "saveimg", "") => self.save_output_image(),
+            ("imagepopup" | "popup", "") => self.toggle_image_popup(),
+            ("saveimage" | "saveimg", "") => self.save_output_image_at(self.selected, 0),
             ("q" | "q!", "") if editing => self.leave_editor(force),
             ("q", "") => self.quit(),
             ("q!" | "qa!", "") => self.discard_quit(),
@@ -644,6 +704,7 @@ impl App {
         if !motion {
             self.visual = None;
         }
+        self.schedule_diagnostics();
         action
     }
 
@@ -712,79 +773,189 @@ impl App {
             self.page(halves * step as isize);
             return Action::None;
         }
+        use super::Prefix;
         match (pending, key.code) {
-            (Some('d'), KeyCode::Char('d')) => self.delete_cells(self.selected..self.selected + 1),
-            (Some('y'), KeyCode::Char('y')) => {
+            (Some(Prefix::Leader), KeyCode::Char(c)) if Some(c) == self.leader => {
+                self.run_cell(self.selected);
+            }
+            (Some(Prefix::Leader), KeyCode::Char('r')) => {
+                self.run_cell(self.selected);
+                self.selected = (self.selected + 1).min(last);
+            }
+            (Some(Prefix::Leader), KeyCode::Char('e')) => self.open_editor(false),
+            (Some(Prefix::Leader), KeyCode::Char('/')) => {
+                self.prompt = Some(Prompt::new(PromptKind::Search, String::new()))
+            }
+            (Some(Prefix::Leader), KeyCode::Char('w')) => {
+                self.save_notebook(false);
+            }
+            (Some(Prefix::Leader), KeyCode::Char('q')) => self.quit(),
+            (Some(Prefix::Leader), KeyCode::Char('?')) => {
+                self.overlay = Some(Overlay::Help(Help::default()))
+            }
+            (Some(Prefix::Leader), KeyCode::Char(sub @ ('c' | 'k' | 'o' | 'u' | 'z' | 'f'))) => {
+                self.pending = Some(Prefix::LeaderSub(sub));
+                self.count = count;
+            }
+            // <leader>c: cell ops
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('a')) => {
+                self.insert_cell(self.selected + 1)
+            }
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('b')) => self.insert_cell(self.selected),
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('d')) => {
+                self.delete_cells(self.selected..self.selected + 1)
+            }
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('y')) => {
                 return self.yank_cells(self.selected..self.selected + 1);
             }
-            (Some('m'), KeyCode::Char(c)) if c.is_ascii_lowercase() => {
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('p')) => self.paste(self.selected + 1),
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('P')) => self.paste(self.selected),
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('t')) => self.toggle_type(),
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('f')) => {
+                self.message = Some(self.format_cells(self.selected..self.selected + 1));
+            }
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('F')) => {
+                self.message = Some(self.format_cells(0..self.notebook.cells.len()));
+            }
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('m')) => {
+                self.merge_cells(self.selected..self.selected + 2)
+            }
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('J')) => {
+                self.move_cells(self.selected..self.selected + 1, 1);
+            }
+            (Some(Prefix::LeaderSub('c')), KeyCode::Char('K')) => {
+                self.move_cells(self.selected..self.selected + 1, -1);
+            }
+            // <leader>k: kernel & run
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('r')) => {
+                self.run_cell(self.selected);
+                self.selected = (self.selected + 1).min(last);
+            }
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('x' | 'X')) => {
+                self.run_range(0..self.notebook.cells.len())
+            }
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('<')) => self.run_range(0..self.selected),
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('>')) => {
+                self.run_range(self.selected..self.notebook.cells.len())
+            }
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('R')) => self.restart_or_confirm_kernel(),
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('i')) => self.interrupt_kernel(),
+            (Some(Prefix::LeaderSub('k')), KeyCode::Char('s')) => self.ask_kernel(""),
+            // <leader>o: output & images
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('o')) => self.open_output_menu(),
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('v')) => self.open_output_view(),
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('h')) => self.toggle_collapse_output(),
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('c')) => {
+                self.clear_outputs(self.selected..self.selected + 1)
+            }
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('C')) => {
+                self.clear_outputs(0..self.notebook.cells.len())
+            }
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('y')) => return self.yank_output(),
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('p')) => self.open_image_popup(),
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('z')) => self.open_zoom_image(),
+            (Some(Prefix::LeaderSub('o')), KeyCode::Char('s')) => {
+                self.save_output_image_at(self.selected, 0)
+            }
+            // <leader>u: ui & toggles
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('f')) => self.toggle_fullscreen(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('l')) => self.toggle_fullscreen_layout(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('n')) => self.toggle_line_numbers(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('i')) => self.toggle_render_images(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('p')) => self.toggle_image_popup(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('s')) => self.cycle_cell_style(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('b')) => self.cycle_border_type(),
+            (Some(Prefix::LeaderSub('u')), KeyCode::Char('h')) => self.cycle_prefix_hint(),
+            // <leader>z: view, scroll & zoom
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('t')) => {
+                self.view.align = Some(Align::Top)
+            }
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('z')) => {
+                self.view.align = Some(Align::Middle)
+            }
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('b')) => {
+                self.view.align = Some(Align::Bottom)
+            }
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('f')) => self.toggle_fullscreen(),
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('l')) => self.toggle_fullscreen_layout(),
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('i')) => {
+                if self.image_popup {
+                    self.open_image_popup();
+                } else {
+                    self.open_zoom_image();
+                }
+            }
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('p')) => self.open_image_popup(),
+            (Some(Prefix::LeaderSub('z')), KeyCode::Char('n')) => self.toggle_native_images(),
+            // <leader>f: file & app
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('s')) => {
+                self.save_notebook(false);
+            }
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('w')) => {
+                self.save_notebook(true);
+            }
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('a')) => {
+                self.overwrite_armed = None;
+                self.prompt =
+                    Some(Prompt::new(PromptKind::SaveAs, self.path.display().to_string()));
+            }
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('l')) => {
+                self.overlay = Some(Overlay::Logs(Logs::default()))
+            }
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('d')) => return self.open_debug_report(),
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('c')) => {
+                self.prompt = Some(Prompt::new(PromptKind::Command, String::new()))
+            }
+            (Some(Prefix::LeaderSub('f')), KeyCode::Char('q')) => self.quit(),
+            (Some(Prefix::Char('d')), KeyCode::Char('d')) => {
+                self.delete_cells(self.selected..self.selected + 1)
+            }
+            (Some(Prefix::Char('y')), KeyCode::Char('y')) => {
+                return self.yank_cells(self.selected..self.selected + 1);
+            }
+            (Some(Prefix::Char('m')), KeyCode::Char(c)) if c.is_ascii_lowercase() => {
                 if let Some(id) = self.selected_id() {
                     self.marks.insert(c, id);
                     self.message = Some(format!("mark {c} set ('{c} jumps here)"));
                 }
             }
-            (Some('\'' | '`'), KeyCode::Char(c)) => match self.mark_cell(c) {
+            (Some(Prefix::Char('\'' | '`')), KeyCode::Char(c)) => match self.mark_cell(c) {
                 Some(i) => {
                     self.mark_jump();
                     self.selected = i;
                 }
                 None => self.message = Some(format!("mark {c} not set")),
             },
-            (Some('z'), KeyCode::Char('t')) => self.view.align = Some(Align::Top),
-            (Some('z'), KeyCode::Char('z')) => self.view.align = Some(Align::Middle),
-            (Some('z'), KeyCode::Char('b')) => self.view.align = Some(Align::Bottom),
-            (Some('z'), KeyCode::Char('f')) => {
-                self.fullscreen = !self.fullscreen;
-                self.view.scroll = 0;
-                self.message = Some(if self.fullscreen {
-                    "fullscreen cell — zl toggles layout, zf or Esc exits".into()
+            (Some(Prefix::Char('z')), KeyCode::Char('t')) => self.view.align = Some(Align::Top),
+            (Some(Prefix::Char('z')), KeyCode::Char('z')) => self.view.align = Some(Align::Middle),
+            (Some(Prefix::Char('z')), KeyCode::Char('b')) => self.view.align = Some(Align::Bottom),
+            (Some(Prefix::Char('z')), KeyCode::Char('f')) => self.toggle_fullscreen(),
+            (Some(Prefix::Char('z')), KeyCode::Char('l')) => self.toggle_fullscreen_layout(),
+            (Some(Prefix::Char('z')), KeyCode::Char('i')) => {
+                if self.image_popup {
+                    self.open_image_popup();
                 } else {
-                    "exited fullscreen".into()
-                });
+                    self.open_zoom_image();
+                }
             }
-            (Some('z'), KeyCode::Char('l')) => {
-                use crate::config::FullscreenLayout;
-                self.fullscreen_layout = match self.fullscreen_layout {
-                    FullscreenLayout::Stacked => FullscreenLayout::Split,
-                    FullscreenLayout::Split => FullscreenLayout::Stacked,
-                };
-                self.message = Some(match self.fullscreen_layout {
-                    FullscreenLayout::Stacked => "fullscreen layout: stacked".into(),
-                    FullscreenLayout::Split => "fullscreen layout: split".into(),
-                });
-            }
-            (Some('z'), KeyCode::Char('i')) => {
-                self.overlay = self
-                    .notebook
-                    .cells
-                    .get(self.selected)
-                    .and_then(|c| self.rendered.zoom_image(c, self.view.body))
-                    .map(Overlay::Zoom);
-                self.message = Some(match self.overlay {
-                    Some(_) => "zoom — any key closes".into(),
-                    None => "no image output in this cell".into(),
-                });
-            }
-            (Some('g'), KeyCode::Char('g')) => {
+            (Some(Prefix::Char('z')), KeyCode::Char('p')) => self.open_image_popup(),
+            (Some(Prefix::Char('g')), KeyCode::Char('g')) => {
                 self.mark_jump();
                 self.selected = count.map_or(0, |c| c.saturating_sub(1).min(last)) // 5gg like 5G
             }
-            (Some('g'), KeyCode::Char('l')) => self.toggle_line_numbers(),
-            (Some('g'), KeyCode::Char('i')) => self.toggle_render_images(),
+            (Some(Prefix::Char('g')), KeyCode::Char('l')) => self.toggle_line_numbers(),
+            (Some(Prefix::Char('g')), KeyCode::Char('i')) => self.toggle_render_images(),
+            (Some(Prefix::Char('g')), KeyCode::Char('p')) => self.toggle_image_popup(),
             (Some(_), _) => {}
+            (None, KeyCode::Char(c)) if Some(c) == self.leader && key.modifiers.is_empty() => {
+                self.pending = Some(Prefix::Leader);
+                self.count = count;
+            }
             (None, KeyCode::Char(c)) if c.is_ascii_digit() => {
                 self.count = Some(count.unwrap_or(0) * 10 + (c as usize - '0' as usize));
             }
             (None, code) => match code {
-                KeyCode::F(11) => {
-                    self.fullscreen = !self.fullscreen;
-                    self.view.scroll = 0;
-                    self.message = Some(if self.fullscreen {
-                        "fullscreen cell — zl toggles layout, zf or Esc exits".into()
-                    } else {
-                        "exited fullscreen".into()
-                    });
-                }
+                KeyCode::F(11) => self.toggle_fullscreen(),
                 KeyCode::Esc if self.fullscreen => {
                     self.fullscreen = false;
                     self.message = Some("exited fullscreen".into());
@@ -821,7 +992,7 @@ impl App {
                     return Action::ExternalEdit;
                 }
                 KeyCode::Char('g') => {
-                    self.pending = Some('g');
+                    self.pending = Some(Prefix::Char('g'));
                     self.count = count; // keep it for 5gg
                 }
                 KeyCode::Home => {
@@ -841,8 +1012,8 @@ impl App {
                     self.step_jump(1)
                 }
                 KeyCode::Tab => self.step_jump(1),
-                KeyCode::Char('d') => self.pending = Some('d'),
-                KeyCode::Char('y') => self.pending = Some('y'),
+                KeyCode::Char('d') => self.pending = Some(Prefix::Char('d')),
+                KeyCode::Char('y') => self.pending = Some(Prefix::Char('y')),
                 KeyCode::Char('/') => {
                     self.prompt = Some(Prompt::new(PromptKind::Search, String::new()))
                 }
@@ -906,9 +1077,9 @@ impl App {
                     self.move_cells(self.selected..self.selected + 1, -1);
                 }
                 KeyCode::Char('t') => self.toggle_type(),
-                KeyCode::Char('m') => self.pending = Some('m'),
-                KeyCode::Char('\'') => self.pending = Some('\''),
-                KeyCode::Char('`') => self.pending = Some('`'),
+                KeyCode::Char('m') => self.pending = Some(Prefix::Char('m')),
+                KeyCode::Char('\'') => self.pending = Some(Prefix::Char('\'')),
+                KeyCode::Char('`') => self.pending = Some(Prefix::Char('`')),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(k) = &self.exec.kernel {
                         k.interrupt();
@@ -931,7 +1102,7 @@ impl App {
                     return Action::Copy(text);
                 }
                 KeyCode::Char('Y') => return self.yank_output(),
-                KeyCode::Char('z') => self.pending = Some('z'),
+                KeyCode::Char('z') => self.pending = Some(Prefix::Char('z')),
                 KeyCode::Char('Z') => {
                     if let Some(cell) = self.notebook.cells.get(self.selected) {
                         let native = self.rendered.toggle_full_images(self.selected, cell);
@@ -946,6 +1117,110 @@ impl App {
             },
         }
         Action::None
+    }
+
+    fn toggle_fullscreen(&mut self) {
+        self.fullscreen = !self.fullscreen;
+        self.view.scroll = 0;
+        self.message = Some(if self.fullscreen {
+            "fullscreen cell — zl toggles layout, zf or Esc exits".into()
+        } else {
+            "exited fullscreen".into()
+        });
+    }
+
+    fn toggle_fullscreen_layout(&mut self) {
+        use crate::config::FullscreenLayout;
+        self.fullscreen_layout = match self.fullscreen_layout {
+            FullscreenLayout::Stacked => FullscreenLayout::Split,
+            FullscreenLayout::Split => FullscreenLayout::Stacked,
+        };
+        self.message = Some(match self.fullscreen_layout {
+            FullscreenLayout::Stacked => "fullscreen layout: stacked".into(),
+            FullscreenLayout::Split => "fullscreen layout: split".into(),
+        });
+    }
+
+    fn cycle_cell_style(&mut self) {
+        use crate::config::CellStyle;
+        self.cell_style = match self.cell_style {
+            CellStyle::Bordered => CellStyle::Gutter,
+            CellStyle::Gutter => CellStyle::Bordered,
+        };
+        self.message = Some(format!(
+            "cell style: {}",
+            if self.cell_style == CellStyle::Bordered { "bordered" } else { "gutter" }
+        ));
+    }
+
+    fn cycle_border_type(&mut self) {
+        use crate::config::BorderStyle;
+        self.border_type = match self.border_type {
+            BorderStyle::Rounded => BorderStyle::Plain,
+            BorderStyle::Plain => BorderStyle::Double,
+            BorderStyle::Double => BorderStyle::Thick,
+            BorderStyle::Thick => BorderStyle::Rounded,
+        };
+        self.message = Some(match self.border_type {
+            BorderStyle::Rounded => "border: rounded".into(),
+            BorderStyle::Plain => "border: plain".into(),
+            BorderStyle::Double => "border: double".into(),
+            BorderStyle::Thick => "border: thick".into(),
+        });
+    }
+
+    fn cycle_prefix_hint(&mut self) {
+        use crate::config::PrefixHint;
+        self.prefix_hint = match self.prefix_hint {
+            PrefixHint::BottomRight => PrefixHint::BottomLeft,
+            PrefixHint::BottomLeft => PrefixHint::Off,
+            PrefixHint::Off => PrefixHint::BottomRight,
+        };
+        self.message = Some(match self.prefix_hint {
+            PrefixHint::BottomRight => "prefix hint: bottom-right".into(),
+            PrefixHint::BottomLeft => "prefix hint: bottom-left".into(),
+            PrefixHint::Off => "prefix hint: off".into(),
+        });
+    }
+
+    fn restart_or_confirm_kernel(&mut self) {
+        if self.exec.kernel.is_none() && !self.exec.kernel_starting {
+            self.restart_kernel(false);
+        } else {
+            self.confirm = Some(Confirm::Restart);
+        }
+    }
+
+    fn interrupt_kernel(&mut self) {
+        if let Some(k) = &self.exec.kernel {
+            k.interrupt();
+            self.message = Some("interrupt sent".into());
+        }
+    }
+
+    fn toggle_collapse_output(&mut self) {
+        if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+            b.collapsed = !b.collapsed;
+        }
+    }
+
+    fn toggle_native_images(&mut self) {
+        if let Some(cell) = self.notebook.cells.get(self.selected) {
+            let native = self.rendered.toggle_full_images(self.selected, cell);
+            self.message = Some(if native {
+                "images pixel for pixel — Z scales them again".into()
+            } else {
+                "images at their display size again".into()
+            });
+        }
+    }
+
+    fn open_debug_report(&mut self) -> Action {
+        let text = self.debug_report();
+        log::info!(target: "debug", "{}", text.replace('\n', " | "));
+        self.overlay = Some(Overlay::Debug(text.clone()));
+        self.message = Some("debug info copied to clipboard".into());
+        Action::Copy(text)
     }
 
     fn toggle_line_numbers(&mut self) {
@@ -966,19 +1241,57 @@ impl App {
         });
     }
 
+    fn toggle_image_popup(&mut self) {
+        self.image_popup = !self.image_popup;
+        self.message = Some(if self.image_popup {
+            "image popup mode on (image[1, 2] · zi/zp views)".into()
+        } else {
+            "image popup mode off (inline images)".into()
+        });
+    }
+
+    pub(super) fn open_zoom_image(&mut self) {
+        self.overlay = self
+            .notebook
+            .cells
+            .get(self.selected)
+            .and_then(|c| self.rendered.zoom_image(c, self.view.body))
+            .map(Overlay::Zoom);
+        self.message = Some(match self.overlay {
+            Some(_) => "zoom — any key closes".into(),
+            None if !self.rendered.has_picker() => {
+                "image zoom needs terminal graphics (omit --no-images)".into()
+            }
+            None => "no image output in this cell".into(),
+        });
+    }
+
+    pub(super) fn open_image_popup(&mut self) {
+        let Some(cell) = self.notebook.cells.get(self.selected) else { return };
+        let has_image =
+            cell.outputs.iter().flatten().any(|o| crate::ui::output_image_mime(o).is_some());
+        if !has_image {
+            self.message = Some("no image output in this cell".into());
+            return;
+        }
+        if !self.rendered.has_picker() {
+            self.message = Some("image popup needs terminal graphics (omit --no-images)".into());
+            return;
+        }
+        let images = self.rendered.collect_popup_images(cell);
+        if images.is_empty() {
+            self.message = Some("failed to decode output image".into());
+            return;
+        }
+        self.overlay =
+            Some(Overlay::ImagePopup(ImagePopup { cell: self.selected, images, selected: 0 }));
+    }
+
     pub(super) fn open_output_menu(&mut self) {
         let Some(cell) = self.notebook.cells.get(self.selected) else { return };
         let block = self.rendered.blocks.get(self.selected);
-        let has_image = cell.outputs.iter().flatten().any(|o| {
-            o.get("data")
-                .and_then(|d| {
-                    d.get("image/png")
-                        .or_else(|| d.get("image/jpeg"))
-                        .or_else(|| d.get("image/gif"))
-                        .or_else(|| d.get("image/svg+xml"))
-                })
-                .is_some()
-        });
+        let has_image =
+            cell.outputs.iter().flatten().any(|o| crate::ui::output_image_mime(o).is_some());
         self.overlay = Some(Overlay::OutputMenu(OutputMenu {
             selected: 0,
             has_image,
@@ -1012,28 +1325,10 @@ impl App {
         }
     }
 
-    fn save_output_image(&mut self) {
-        use base64::Engine;
-        let Some(cell) = self.notebook.cells.get(self.selected) else { return };
-        let found = cell.outputs.iter().flatten().find_map(|o| {
-            let data = o.get("data")?;
-            for (mime, ext) in [
-                ("image/png", "png"),
-                ("image/jpeg", "jpg"),
-                ("image/gif", "gif"),
-            ] {
-                if let Some(v) = data.get(mime) {
-                    let b64: String =
-                        crate::notebook::join_multiline(v).split_whitespace().collect();
-                    let bytes = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
-                    return Some((ext, bytes));
-                }
-            }
-            if let Some(v) = data.get("image/svg+xml") {
-                return Some(("svg", crate::notebook::join_multiline(v).into_bytes()));
-            }
-            None
-        });
+    fn save_output_image_at(&mut self, cell_idx: usize, img_idx: usize) {
+        let Some(cell) = self.notebook.cells.get(cell_idx) else { return };
+        let found =
+            cell.outputs.iter().flatten().filter_map(crate::ui::output_image_bytes).nth(img_idx);
         let Some((ext, bytes)) = found else {
             self.message = Some("no image output in this cell".into());
             return;
@@ -1041,8 +1336,7 @@ impl App {
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let dest = std::env::temp_dir()
-            .join(format!("jotter-cell-{}-{ts}.{ext}", self.selected + 1));
+        let dest = std::env::temp_dir().join(format!("jotter-cell-{}-{ts}.{ext}", cell_idx + 1));
         match std::fs::write(&dest, bytes) {
             Ok(()) => self.message = Some(format!("image saved to {}", dest.display())),
             Err(e) => self.message = Some(format!("save image failed: {e}")),

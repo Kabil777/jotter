@@ -89,8 +89,13 @@ jOtter asks the terminal for its colours at startup. Terminals that don't answer
 
 | Key | Does |
 | --- | --- |
-| <kbd>z</kbd><kbd>i</kbd> | Show the selected cell's image fullscreen (zoom image); any key returns |
+| <kbd>O</kbd> or `<leader>oo` | Open the output menu (view, copy, save, popup image, clear) |
+| <kbd>z</kbd><kbd>i</kbd> | Show the selected cell's image fullscreen (or open popup when `image_popup = true`) |
+| <kbd>z</kbd><kbd>p</kbd> or `<leader>op` | Open the captured images in the modal image popup viewer |
+| <kbd>g</kbd><kbd>p</kbd> or `:imagepopup` | Toggle `image_popup` mode (`image[1, 2, …]` placeholders vs inline images) |
 | <kbd>Z</kbd> | Toggle showing the selected cell's images pixel for pixel: no scaling, so a plain figure gets smaller and sharper, a `retina` one larger, and anything wider than the window is cropped |
+
+Set `[ui] image_popup = true` in `config.toml` to record output images as `image[1, 2, …]` placeholders in the cell output and inspect them on demand in the modal popup viewer (`1–9`/`←`/`→` switches images, `z` zooms fullscreen, `s` saves to temp dir).
 
 ## Math, markdown and other rich outputs
 

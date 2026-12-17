@@ -48,3 +48,9 @@ toml = "0.9"
 two-face = { version = "0.5.2", default-features = false, features = ["syntect-fancy"] }
 unicode-width = "0.2"
 uuid = { version = "1.26.1", features = ["v4"] }
+
+# Keep jotter-tui unoptimized for fast dev rebuilds while optimizing heavy
+# dependencies (syntect/fancy-regex, two-face, image, resvg, ratex) so
+# `cargo run` matches release responsiveness.
+[profile.dev.package."*"]
+opt-level = 2

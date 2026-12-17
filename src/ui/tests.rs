@@ -607,9 +607,9 @@ fn completion_popup_draws_aligned_columns_and_a_scrollbar() {
     let pop: Vec<&String> =
         rows.iter().filter(|r| r.contains("Function") || r.contains("Variable")).collect();
     assert_eq!(pop.len(), 12, "12-row window");
-    // text column starts under the token after `np.` ("▌ x = np." = 9 cols)
+    // text column starts under the token after `np.` ("│  1   x = np." = 14 cols)
     let col = |r: &str, pat: &str| r.find(pat).map(|b| r[..b].chars().count());
-    assert!(pop.iter().all(|r| col(r, "li").is_some_and(|c| c == 9)), "{pop:#?}");
+    assert!(pop.iter().all(|r| col(r, "li").is_some_and(|c| c == 14)), "{pop:#?}");
     let kind_col = col(pop[0], "Variable").or(col(pop[0], "Function"));
     assert!(pop.iter().all(|r| col(r, "Variable").or(col(r, "Function")) == kind_col));
     assert!(pop.iter().any(|r| r.contains("li13")), "selection visible");
@@ -1109,7 +1109,9 @@ fn visual_selection_marks_its_cells_in_the_gutter() {
     }
     // the bar keeps its shape; only its colour marks the selection
     let fg = |src: &str| {
-        let y = rows.iter().position(|r| r.trim_end() == format!("▌ {src}"));
+        let y = rows
+            .iter()
+            .position(|r| r.starts_with("▌") && r.trim_end().ends_with(&format!(" {src}")));
         terminal.backend().buffer()[(0, y.unwrap() as u16)].fg
     };
     let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
@@ -1144,7 +1146,7 @@ fn zt_zz_zb_place_the_selected_cell() {
         }
         terminal.draw(|f| draw(f, app)).unwrap();
         let rows = buffer_rows(&terminal);
-        rows.iter().position(|r| r.trim_end() == "▌ c15").unwrap()
+        rows.iter().position(|r| r.starts_with("▌") && r.trim_end().ends_with(" c15")).unwrap()
     };
     // 12 body rows; each cell is header + source + separator
     assert_eq!(row_of_c15(&mut app, "zt"), 1, "header on the top row");
@@ -1174,8 +1176,14 @@ fn page_keys_move_the_selection_and_the_view_together() {
     let mut press = |app: &mut crate::app::App, code: KeyCode, mods: KeyModifiers| {
         app.on_key(KeyEvent::new(code, mods));
         terminal.draw(|f| draw(f, app)).unwrap();
-        let source = format!("▌ c{}", app.selected);
-        (app.selected, buffer_rows(&terminal).iter().position(|r| r.trim_end() == source).unwrap())
+        let source = format!(" c{}", app.selected);
+        (
+            app.selected,
+            buffer_rows(&terminal)
+                .iter()
+                .position(|r| r.starts_with("▌") && r.trim_end().ends_with(&source))
+                .unwrap(),
+        )
     };
     let (none, ctrl) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
     assert_eq!(press(&mut app, KeyCode::Char('2'), none), (0, 1));
@@ -1294,11 +1302,30 @@ fn bordered_cards_render_box_and_output_divider() {
     terminal.draw(|f| draw(f, &mut app)).unwrap();
     let rows = buffer_rows(&terminal);
     let all = rows.join("\n");
-    assert!(rows[0].starts_with("╭─") && rows[0].contains("In [1]") && rows[0].ends_with('╮'), "{all}");
-    assert!(all.contains("│ x = 42"), "{all}");
+    assert!(
+        rows[0].starts_with("╭─") && rows[0].contains("In [1]") && rows[0].ends_with('╮'),
+        "{all}"
+    );
+    assert!(all.contains("│  1   x = 42"), "{all}");
     assert!(all.contains("├─ output "), "{all}");
     assert!(all.contains("│ 42"), "{all}");
     assert!(all.contains("╰───"), "{all}");
+
+    let out_row = rows.iter().position(|r| r.contains("├─ output ")).unwrap() as u16;
+    let out_col = rows[out_row as usize][..rows[out_row as usize].find("output").unwrap()]
+        .chars()
+        .count() as u16;
+    assert_eq!(terminal.backend().buffer()[(out_col, out_row)].fg, Color::White);
+
+    app.ui_theme = crate::config::UiThemePreset::GruvboxDark;
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let gruvbox = UiTheme::from_preset(crate::config::UiThemePreset::GruvboxDark);
+    assert_eq!(terminal.backend().buffer()[(out_col, out_row)].fg, gruvbox.output);
+    let row0 = &buffer_rows(&terminal)[0];
+    let hdr_col = row0[..row0.find("In [1]").unwrap()].chars().count() as u16;
+    let hdr_cell = &terminal.backend().buffer()[(hdr_col, 0)];
+    assert!(!hdr_cell.modifier.contains(Modifier::REVERSED));
+    assert_eq!(hdr_cell.fg, gruvbox.border_active);
 }
 
 #[test]
@@ -1343,7 +1370,8 @@ fn fullscreen_stacked_and_split_render_selected_cell_only() {
 
 #[test]
 fn output_menu_and_viewer_render_and_filter() {
-    let menu = crate::app::OutputMenu { selected: 0, has_image: false, collapsed: false, out_lines: 3 };
+    let menu =
+        crate::app::OutputMenu { selected: 0, has_image: false, collapsed: false, out_lines: 3 };
     let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 14)).unwrap();
     t.draw(|f| draw_output_menu(f, &menu, &theme)).unwrap();
@@ -1354,13 +1382,8 @@ fn output_menu_and_viewer_render_and_filter() {
     let mut block = CellBlock::empty();
     block.lines = vec![Line::raw("src"), Line::raw("alpha line"), Line::raw("beta line")];
     block.src_lines = 1;
-    let mut view = crate::app::OutputView {
-        top: 0,
-        x: 0,
-        wrap: true,
-        filter: "beta".into(),
-        typing: false,
-    };
+    let mut view =
+        crate::app::OutputView { top: 0, x: 0, wrap: true, filter: "beta".into(), typing: false };
     t.draw(|f| draw_output_view(f, &mut view, 0, &block, &theme)).unwrap();
     let view_text = buffer_rows(&t).join("\n");
     assert!(view_text.contains("beta line"));
@@ -1369,12 +1392,18 @@ fn output_menu_and_viewer_render_and_filter() {
 
 #[test]
 fn ui_theme_presets_and_hex_overrides() {
-    let mut colors = crate::config::UiColors::default();
-    colors.accent = Some("#123456".into());
-    colors.border = Some("red".into());
+    let colors = crate::config::UiColors {
+        accent: Some("#123456".into()),
+        border: Some("red".into()),
+        ..Default::default()
+    };
     let theme = UiTheme::resolve(crate::config::UiThemePreset::TokyoNight, &colors);
     assert_eq!(theme.accent, ratatui::style::Color::Rgb(0x12, 0x34, 0x56));
     assert_eq!(theme.border, ratatui::style::Color::Red);
+
+    let gruvbox = super::cache::resolve_syntax_theme("gruvbox-dark");
+    let ocean = super::cache::resolve_syntax_theme("base16-ocean.dark");
+    assert_ne!(gruvbox.settings.background, ocean.settings.background);
 }
 
 #[test]
@@ -1395,6 +1424,17 @@ fn code_cell_line_numbers_vpadding_and_image_cap() {
     let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
     std::fs::remove_file(&path).ok();
     app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    assert!(app.show_line_numbers);
+    // gl toggles off then back on
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('g'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('l'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(!app.show_line_numbers);
     app.on_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('g'),
         crossterm::event::KeyModifiers::NONE,
@@ -1410,7 +1450,11 @@ fn code_cell_line_numbers_vpadding_and_image_cap() {
     let rows = buffer_rows(&terminal);
     // row 0: top border, row 1: top vpadding, row 2: line 1, row 3: line 2, row 4: bottom vpadding, row 5: bottom border
     assert!(rows[0].starts_with("╭─"), "{rows:?}");
-    assert_eq!(rows[1].trim(), "│                                                          │".trim(), "{rows:?}");
+    assert_eq!(
+        rows[1].trim(),
+        "│                                                          │".trim(),
+        "{rows:?}"
+    );
     assert!(rows[2].contains(" 1   a = 1"), "{rows:?}");
     assert!(rows[3].contains(" 2   b = 2"), "{rows:?}");
     assert!(rows[5].starts_with("╰─"), "{rows:?}");
@@ -1435,4 +1479,262 @@ fn output_lines_est_matches_full_output_line_counts_and_widths() {
             assert_eq!(e.width(), f.width(), "width mismatch for {out}");
         }
     }
+}
+
+#[test]
+fn image_popup_records_indices_and_renders_modal() {
+    let path = std::env::temp_dir().join(format!("jotter-imgpop-{}.ipynb", std::process::id()));
+    let nb_json = serde_json::json!({
+        "cells": [{
+            "cell_type": "code",
+            "execution_count": 1,
+            "metadata": {},
+            "source": ["plt.show()"],
+            "outputs": [
+                {"output_type": "stream", "name": "stdout", "text": "hello\n"},
+                {"output_type": "display_data", "metadata": {}, "data": {"image/png": PNG, "text/plain": "<Fig 1>"}},
+                {"output_type": "display_data", "metadata": {}, "data": {"image/png": PNG, "text/plain": "<Fig 2>"}}
+            ]
+        }],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    let picker = Picker::from_fontsize(FontSize::new(8, 16));
+    app.rendered = Rendered::build(&app.notebook, Some(picker), Default::default());
+    app.image_popup = true;
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let screen = buffer_rows(&terminal).join("\n");
+    assert!(screen.contains("hello"), "{screen}");
+    assert!(screen.contains("image[1, 2]"), "{screen}");
+    assert!(app.rendered.blocks[0].images.is_empty());
+
+    // Open popup via zi (in popup mode) and switch between image 1 and 2
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('z'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('i'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(matches!(app.overlay, Some(Overlay::ImagePopup(_))));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let popup_screen = buffer_rows(&terminal).join("\n");
+    assert!(popup_screen.contains("image [1/2] · cell 1 · png · 1x1"), "{popup_screen}");
+
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Right,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let popup_screen2 = buffer_rows(&terminal).join("\n");
+    assert!(popup_screen2.contains("image [2/2] · cell 1 · png · 1x1"), "{popup_screen2}");
+
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(app.overlay.is_none());
+}
+
+#[test]
+fn prefix_hint_popup_renders_at_configured_corner() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let k = |c: char| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE);
+
+    let path =
+        std::env::temp_dir().join(format!("jotter-prefix-hint-{}.ipynb", std::process::id()));
+    let nb_json = serde_json::json!({
+        "cells": [{
+            "cell_type": "code",
+            "execution_count": 1,
+            "metadata": {},
+            "source": ["x = 1"],
+            "outputs": []
+        }],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 30)).unwrap();
+
+    // Default: Space sets Prefix::Leader with hint in bottom-right showing +groups.
+    app.on_key(k(' '));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+    let title_row = rows.iter().find(|r| r.contains("leader (Space)")).expect("leader title");
+    let right_col = title_row.find("leader (Space)").unwrap();
+    assert!(right_col > 30, "expected bottom-right placement, got col {right_col}: {title_row}");
+    let screen = rows.join("\n");
+    assert!(screen.contains("run in place"), "{screen}");
+    assert!(screen.contains("+ui / toggle"), "{screen}");
+
+    // Pressing `u` enters Prefix::LeaderSub('u') and renders the sub-group hint menu.
+    app.on_key(k('u'));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let sub_screen = buffer_rows(&terminal).join("\n");
+    assert!(sub_screen.contains("leader (Space) › u (+ui)"), "{sub_screen}");
+    assert!(sub_screen.contains("fullscreen cell"), "{sub_screen}");
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Bottom-left placement with `g` prefix.
+    app.prefix_hint = crate::config::PrefixHint::BottomLeft;
+    app.on_key(k('g'));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows_bl = buffer_rows(&terminal);
+    let g_row = rows_bl.iter().find(|r| r.contains("prefix g")).expect("prefix g title");
+    let left_col = g_row.find("prefix g").unwrap();
+    assert!(left_col < 10, "expected bottom-left placement, got col {left_col}: {g_row}");
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Mark hint under `'`.
+    app.on_key(k('m'));
+    app.on_key(k('a'));
+    app.on_key(k('\''));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let mark_screen = buffer_rows(&terminal).join("\n");
+    assert!(mark_screen.contains("prefix '"), "{mark_screen}");
+    assert!(mark_screen.contains("cell 1"), "{mark_screen}");
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+    // Off hides the hint popup even while pending is active.
+    app.prefix_hint = crate::config::PrefixHint::Off;
+    app.on_key(k('z'));
+    assert!(app.pending.is_some());
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let off_screen = buffer_rows(&terminal).join("\n");
+    assert!(!off_screen.contains("prefix z"), "{off_screen}");
+}
+
+#[test]
+fn completion_popup_has_border_icons_and_fuzzy_match_highlights() {
+    use crate::app::Completion;
+    let nb_json = serde_json::json!({
+        "cells": [{"cell_type": "code", "id": "c", "metadata": {}, "execution_count": null,
+                   "outputs": [], "source": ["re"]}],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let path = std::env::temp_dir().join(format!("jotter-cmp-ui-{}.ipynb", std::process::id()));
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    app.open_editor_for_test();
+    let mut c = Completion::for_test(0, 2);
+    c.push_for_test("require", "word", "");
+    c.push_for_test("forline~", "snippet", "");
+    app.completion = Some(c);
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 14)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+    let top = rows.iter().position(|r| r.contains("require")).unwrap();
+    assert!(rows[top - 1].contains('┌') && rows[top - 1].contains('┐'), "{rows:#?}");
+    assert!(rows[top].contains("Tt Text"), "{}", rows[top]);
+    assert!(rows[top + 1].contains("<> Snippet"), "{}", rows[top + 1]);
+    assert!(rows[top + 2].contains('└') && rows[top + 2].contains('┘'), "{rows:#?}");
+
+    // Matched characters `r` and `e` in `forline~` use accent + BOLD.
+    let buf = terminal.backend().buffer();
+    let f_byte = rows[top + 1].find("forline~").unwrap();
+    let f_col = rows[top + 1][..f_byte].chars().count() as u16;
+    let r_style = buf[(f_col + 2, (top + 1) as u16)].style();
+    let o_style = buf[(f_col + 1, (top + 1) as u16)].style();
+    assert!(r_style.add_modifier.contains(Modifier::BOLD));
+    assert!(!o_style.add_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn active_cell_renders_inline_error_and_warning_virtual_text() {
+    let nb_json = serde_json::json!({
+        "cells": [
+            {
+                "cell_type": "code", "id": "c0", "metadata": {}, "execution_count": 1,
+                "source": ["import os\nx = 1 / 0"],
+                "outputs": [{
+                    "output_type": "error",
+                    "ename": "ZeroDivisionError",
+                    "evalue": "division by zero",
+                    "traceback": ["Cell In[1], line 2\n----> 2 x = 1 / 0"]
+                }]
+            },
+            {
+                "cell_type": "code", "id": "c1", "metadata": {}, "execution_count": 2,
+                "source": ["y = 2 / 0"],
+                "outputs": [{
+                    "output_type": "error",
+                    "ename": "ZeroDivisionError",
+                    "evalue": "division by zero",
+                    "traceback": ["Cell In[2], line 1\n----> 1 y = 2 / 0"]
+                }]
+            }
+        ],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let path = std::env::temp_dir().join(format!("jotter-diag-ui-{}.ipynb", std::process::id()));
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    app.apply_kernel_event(crate::kernel::Event::Diagnostics {
+        epoch: 0,
+        cell_id: "c0".into(),
+        source: "import os\nx = 1 / 0".into(),
+        items: vec![crate::app::Diagnostic {
+            line: 0,
+            severity: crate::app::DiagSeverity::Warning,
+            message: "`os` imported but unused".into(),
+        }],
+    });
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+
+    // Active cell (0) shows inline warning (white dim) on line 1 & error on line 2; inactive cell (1) does not.
+    let c0_line1 = rows.iter().find(|r| r.contains("import os")).unwrap();
+    assert!(c0_line1.contains("▲ `os` imported but unused"), "{c0_line1}");
+    let warn_row =
+        rows.iter().position(|r| r.contains("▲ `os` imported but unused")).unwrap() as u16;
+    let warn_col = rows[warn_row as usize][..rows[warn_row as usize].find('▲').unwrap()]
+        .chars()
+        .count() as u16;
+    let warn_style = terminal.backend().buffer()[(warn_col, warn_row)].style();
+    let expected_warn = UiTheme::from_preset(crate::config::UiThemePreset::Auto).warn;
+    assert_eq!(warn_style.fg, Some(expected_warn));
+    assert!(warn_style.add_modifier.contains(Modifier::DIM));
+    assert!(warn_style.add_modifier.contains(Modifier::ITALIC));
+
+    let c0_line2 = rows.iter().find(|r| r.contains("x = 1 / 0")).unwrap();
+    assert!(c0_line2.contains("■ ZeroDivisionError: division by zero"), "{c0_line2}");
+    let c1_line1 = rows.iter().find(|r| r.contains("y = 2 / 0")).unwrap();
+    assert!(!c1_line1.contains("■"), "{c1_line1}");
+
+    // Entering Insert mode hides inline diagnostics; Esc returns to Normal mode and shows them again.
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('i'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let insert_screen = buffer_rows(&terminal).join("\n");
+    assert!(!insert_screen.contains("ZeroDivisionError: division by zero"), "{insert_screen}");
+    assert!(!insert_screen.contains("imported but unused"), "{insert_screen}");
+
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Esc,
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let normal_screen = buffer_rows(&terminal).join("\n");
+    assert!(normal_screen.contains("■ ZeroDivisionError: division by zero"), "{normal_screen}");
+    assert!(normal_screen.contains("▲ `os` imported but unused"), "{normal_screen}");
 }

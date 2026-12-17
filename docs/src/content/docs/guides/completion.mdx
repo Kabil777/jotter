@@ -12,16 +12,16 @@ jOtter asks the kernel for completions and documentation, like JupyterLab. Both 
 
 ## Completion
 
-In insert mode, press <kbd>Tab</kbd> after a name. Typing `.` after a name opens completion by itself (turn that off with [`complete_on_dot`](/jotter/reference/configuration/#complete_on_dot)). <kbd>Tab</kbd> at the start of a line, or after a space, indents as usual.
+In insert mode, completion opens automatically after `.` (turn that off with [`complete_on_dot`](/jotter/reference/configuration/#complete_on_dot)) or after typing 2+ identifier characters in Python code cells when a kernel is running. Press <kbd>Tab</kbd> anytime after a name to request completion explicitly; <kbd>Tab</kbd> at the start of a line, or after a space, indents as usual.
 
-The popup lists each candidate with its kind (function, module, …) and signature when the kernel provides them. It filters as you keep typing.
+The bordered popup fuzzy-matches and ranks candidates as you type (prefix matches first, then substrings and subsequences), highlights matched characters, and shows kind icons (`Function`, `Module`, `Text`, `Snippet`, …) and signatures when available.
 
 | Key | Does |
 | --- | --- |
 | <kbd>Tab</kbd>, <kbd>↓</kbd>, <kbd>Ctrl</kbd>+<kbd>n</kbd> | Next entry |
 | <kbd>Shift</kbd>+<kbd>Tab</kbd>, <kbd>↑</kbd>, <kbd>Ctrl</kbd>+<kbd>p</kbd> | Previous entry |
-| <kbd>Enter</kbd> | Accept |
-| <kbd>Esc</kbd> | Close the popup |
+| <kbd>Enter</kbd> | Accept the highlighted candidate |
+| <kbd>Esc</kbd> | Close the popup and return to normal mode |
 
 ### Where completions come from (Python)
 
@@ -52,4 +52,11 @@ Completion, signatures and docs all ask the running kernel, and the kernel only 
 | `np.arange(` | no signature popup | signature popup |
 | <kbd>Shift</kbd>+<kbd>Tab</kbd> on `np.arange` | "no documentation found" | docs |
 
-The same goes for functions and variables you define yourself. Run the cells with your imports and definitions first: <kbd>Shift</kbd>+<kbd>Enter</kbd> on each, <kbd>&lt;</kbd> to run every cell above the selected one, or <kbd>X</kbd> to run them all (see [running code](/jotter/guides/running-code/)). This is how JupyterLab behaves too; editors like VS Code use a separate language server that reads the code instead, which jOtter doesn't.
+The same goes for functions and variables you define yourself. Run the cells with your imports and definitions first: <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>Space</kbd>+<kbd>r</kbd> on each, <kbd>&lt;</kbd> to run every cell above the selected one, or <kbd>X</kbd> to run them all (see [running code](/jotter/guides/running-code/)). This is how JupyterLab behaves too; editors like VS Code use a separate language server that reads the code instead, which jOtter doesn't.
+
+## Inline warnings and errors
+
+When you are in normal mode on the active code cell (both in the editor's normal mode and in notebook mode — never distracting you mid-typing in insert mode), jOtter shows inline virtual text at the end of offending lines:
+
+- **Runtime errors (`■`)**: parsed immediately from the cell's `error` traceback line (`ename: evalue`).
+- **Syntax and lint diagnostics (`▲` / `■`)**: checked asynchronously via Ruff when available on `PATH`, or Python's `ast.parse` otherwise. Symbols defined in earlier cells and unused imports used in later cells are filtered out, and `%` / `!` IPython magics are ignored.

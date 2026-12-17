@@ -60,8 +60,15 @@ struct Args {
 
 #[derive(clap::Subcommand)]
 enum Subcommand {
-    /// Open the config file in $VISUAL/$EDITOR (a notebook of that name: `./config`)
-    Config,
+    /// Inspect or edit the config file (opens $VISUAL/$EDITOR by default; `./config` for a notebook)
+    Config {
+        /// Print the active resolved configuration as TOML
+        #[arg(long, conflicts_with = "edit")]
+        show: bool,
+        /// Open the config file in $VISUAL/$EDITOR
+        #[arg(long)]
+        edit: bool,
+    },
 }
 
 /// Copy `text` to the system clipboard via OSC 52 (works over ssh/tmux).
@@ -137,16 +144,27 @@ async fn main() -> Result<()> {
     if let Some(dir) = args.generate {
         return gendocs::generate(Args::command(), &dir);
     }
-    if let Some(Subcommand::Config) = args.command {
+    if let Some(Subcommand::Config { show, edit: _ }) = args.command {
+        if show {
+            if let Some(warning) = config::init() {
+                eprintln!("{warning}");
+            }
+            print!("{}", toml::to_string_pretty(config::get())?);
+            return Ok(());
+        }
         return edit_config();
     }
     let notebook = args.notebook.unwrap_or_default(); // empty: scratchpad
     let config_warning = config::init();
     log::init(args.log.as_deref())?; // bad log path: fail loudly before the alt screen
     let (events_tx, mut events_rx) = mpsc::unbounded_channel();
-    let mut app = App::open(notebook, args.kernel, events_tx)?; // parse errors print before the alt screen
+    let mut app = App::open(notebook, args.kernel, events_tx.clone())?; // parse errors print before the alt screen
     if let Some(warning) = config_warning {
         app.message = Some(warning);
+    }
+    app.rendered.warmup_syntaxes(events_tx);
+    if !args.no_images {
+        std::thread::spawn(latex::warmup_fonts);
     }
 
     let mut terminal = ratatui::init(); // installs a panic hook that restores the terminal

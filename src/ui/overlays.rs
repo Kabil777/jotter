@@ -97,7 +97,8 @@ pub(super) fn draw_stdin(frame: &mut Frame, req: &crate::app::StdinReq, theme: &
         "" => "input()",
         p => p,
     };
-    let inner = modal(frame, centered(area, width, 3), title, "Enter sends · Esc sends empty", theme);
+    let inner =
+        modal(frame, centered(area, width, 3), title, "Enter sends · Esc sends empty", theme);
     let shown: String =
         if req.password { "•".repeat(req.buf.chars().count()) } else { req.buf.clone() };
     // keep the tail (and the cursor) inside the box when the input outgrows it
@@ -118,7 +119,9 @@ pub(super) fn log_rows(
 ) -> Vec<Line<'static>> {
     let level = match e.level {
         log::Level::Error => Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        log::Level::Warn => Style::new().fg(Color::Yellow),
+        log::Level::Warn => {
+            Style::new().fg(Color::Rgb(0x9e, 0xad, 0xbc)).add_modifier(Modifier::DIM)
+        }
         _ => Style::new().fg(Color::Green),
     };
     let mut head = vec![
@@ -225,22 +228,58 @@ impl Rendered {
 /// Completion popup height (rows); the app resolves this many at a time.
 pub const COMPLETION_ROWS: usize = 12;
 
-/// Completion kinds as the popup shows them, with their color.
-fn kind_label(kind: &str) -> (&'static str, Color) {
+/// Completion kinds: (2-col icon, label, icon color).
+fn kind_badge(kind: &str) -> (&'static str, &'static str, Color) {
     match kind {
-        "function" | "method" => ("Function", Color::Green),
-        "class" => ("Class", Color::Yellow),
-        "module" => ("Module", Color::Cyan),
-        "keyword" => ("Keyword", Color::Magenta),
-        "property" => ("Property", Color::Blue),
-        "instance" | "statement" | "param" => ("Variable", Color::Blue),
+        "function" | "method" => ("ƒ ", "Function", Color::Green),
+        "class" => ("◇ ", "Class", Color::Yellow),
+        "module" => ("◈ ", "Module", Color::Cyan),
+        "keyword" => ("⌘ ", "Keyword", Color::Magenta),
+        "property" => ("• ", "Property", Color::Blue),
+        "instance" | "statement" | "param" => ("𝑥 ", "Variable", Color::Blue),
         // the live completer's generic kinds: blank until resolved (showing
         // "Variable" and flipping to "Function" a moment later would lie)
-        "attribute" | "variable" => ("", Color::DarkGray),
-        "path" => ("Path", Color::DarkGray),
-        "magic" => ("Magic", Color::Magenta),
-        "word" => ("Text", Color::DarkGray),
-        _ => ("", Color::DarkGray),
+        "attribute" | "variable" => ("  ", "", Color::DarkGray),
+        "path" => ("/ ", "Path", Color::Cyan),
+        "magic" => ("% ", "Magic", Color::Magenta),
+        "word" => ("Tt", "Text", Color::Yellow),
+        "snippet" => ("<>", "Snippet", Color::Red),
+        _ => ("  ", "", Color::DarkGray),
+    }
+}
+
+fn push_highlighted_name<'a>(
+    spans: &mut Vec<Span<'a>>,
+    label: &str,
+    fitted: &str,
+    name_w: usize,
+    query: &str,
+    normal: Style,
+    hot: Style,
+) {
+    let matched: Vec<usize> = if query.is_empty() {
+        Vec::new()
+    } else {
+        crate::app::fuzzy_match(query, label).map_or_else(Vec::new, |(_, idxs)| idxs)
+    };
+    let truncated = fitted != label;
+    let total_chars = fitted.chars().count();
+    let mut run = String::new();
+    let mut run_hot = false;
+    for (idx, ch) in fitted.chars().enumerate() {
+        let is_hot = !(truncated && idx + 1 == total_chars) && matched.binary_search(&idx).is_ok();
+        if !run.is_empty() && is_hot != run_hot {
+            spans.push(Span::styled(std::mem::take(&mut run), if run_hot { hot } else { normal }));
+        }
+        run_hot = is_hot;
+        run.push(ch);
+    }
+    if !run.is_empty() {
+        spans.push(Span::styled(run, if run_hot { hot } else { normal }));
+    }
+    let pad = name_w.saturating_sub(fitted.width());
+    if pad > 0 {
+        spans.push(Span::styled(" ".repeat(pad), normal));
     }
 }
 
@@ -281,6 +320,7 @@ pub(super) fn fit(s: &str, w: usize) -> String {
 /// columns left of the cursor (at the callee), the parameter being typed
 /// highlighted. Too wide for the body: it scrolls to keep that parameter in
 /// view.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_signature(
     frame: &mut Frame,
     sig: &crate::app::SigHelp,
@@ -289,6 +329,7 @@ pub(super) fn draw_signature(
     above: bool,
     body: Rect,
     panel: &Panel,
+    theme: &UiTheme,
 ) {
     let bottom = body.y + body.height;
     let y = if (above || cy + 1 >= bottom) && cy > body.y {
@@ -310,8 +351,11 @@ pub(super) fn draw_signature(
             skip += text[skip..].chars().next().map_or(1, char::len_utf8);
         }
     }
-    let base = Style::new().bg(panel.bg);
-    let hot = Style::new().bg(panel.sel).add_modifier(Modifier::BOLD);
+    let base = Style::new().bg(panel.bg).fg(theme.muted);
+    let hot = Style::new()
+        .bg(panel.bg)
+        .fg(theme.accent)
+        .add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
     let mut spans = vec![Span::styled(if skip > 0 { "…" } else { " " }, base)];
     let mut push = |range: std::ops::Range<usize>, style: Style| {
         let (a, b) = (range.start.max(skip), range.end.max(skip));
@@ -336,22 +380,27 @@ pub(super) fn draw_signature(
     frame.render_widget(Paragraph::new(line), area);
 }
 
-/// Completion popup (nvim-cmp style): a borderless panel under the cursor
+/// Completion popup (nvim-cmp style): a bordered panel under the cursor
 /// (above it when there's no room), text column aligned with the token
-/// being completed, columns name · kind · signature, and a scrollbar.
-/// `typed_w`: display width typed since the token start.
+/// being completed, fuzzy-match highlights, kind icons, detail, and scrollbar.
 pub(super) fn draw_completion(
     frame: &mut Frame,
     c: &mut crate::app::Completion,
     (cx, cy): (u16, u16),
-    typed_w: u16,
+    typed_query: &str,
     body: Rect,
     panel: &Panel,
+    theme: &UiTheme,
 ) {
+    use ratatui::widgets::{Block, BorderType, Clear, Padding};
+
     const MAX_NAME: usize = 36;
+    let typed_w = typed_query.width() as u16;
     let below = (body.y + body.height).saturating_sub(cy + 1) as usize;
     let above = cy.saturating_sub(body.y) as usize;
-    let room = below.max(above);
+    let want = c.items.len().min(COMPLETION_ROWS) + 2;
+    let put_below = below >= want || below >= above;
+    let room = (if put_below { below } else { above }).saturating_sub(2);
     let shown = c.items.len().min(COMPLETION_ROWS).min(room);
     if shown == 0 {
         return;
@@ -360,16 +409,27 @@ pub(super) fn draw_completion(
     let scrollbar = c.items.len() > shown;
     // column widths over all items (stable while scrolling)
     let name_w = c.items.iter().map(|i| i.label().width()).max().unwrap_or(0).min(MAX_NAME);
-    let kind_w = c.items.iter().map(|i| kind_label(&i.kind).0.len()).max().unwrap_or(0);
-    let detail_w = c.items.iter().map(|i| i.detail.width()).max().unwrap_or(0);
-    let fixed = 1 + name_w + 2 + kind_w + if detail_w > 0 { 2 } else { 0 } + 1 + scrollbar as usize;
+    let kind_w = c.items.iter().map(|i| kind_badge(&i.kind).1.len()).max().unwrap_or(0);
+    let kind_col_w = if kind_w > 0 { 2 + 3 + kind_w } else { 0 };
+    let detail_w = c.items.iter().map(|i| i.detail.width()).max().unwrap_or(0).min(44);
+    let detail_gap = if detail_w > 0 { 2 } else { 0 };
+    // 4 = border (2) + horizontal padding (2); 2 = leading/trailing row pad
+    let fixed = 4 + 2 + name_w + kind_col_w + detail_gap + scrollbar as usize;
     let width = (fixed + detail_w).min(body.width as usize) as u16;
+    let height = shown as u16 + 2;
     let detail_room = (width as usize).saturating_sub(fixed);
     let x =
-        cx.saturating_sub(typed_w + 1).max(body.x).min(body.x + body.width.saturating_sub(width));
-    let y = if below >= shown { cy + 1 } else { cy - shown as u16 };
-    let area = Rect { x, y, width, height: shown as u16 };
-    frame.render_widget(ratatui::widgets::Clear, area);
+        cx.saturating_sub(typed_w + 3).max(body.x).min(body.x + body.width.saturating_sub(width));
+    let y = if put_below { cy + 1 } else { cy.saturating_sub(height) };
+    let area = Rect { x, y, width, height };
+    let block = Block::bordered()
+        .border_type(BorderType::Plain)
+        .border_style(Style::new().fg(theme.border).bg(panel.bg))
+        .style(Style::new().bg(panel.bg))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
     let thumb = if scrollbar {
         let len = ((shown * shown) / c.items.len()).max(1);
         let pos = (c.top * shown) / c.items.len();
@@ -381,23 +441,40 @@ pub(super) fn draw_completion(
         .map(|row| {
             let i = c.top + row;
             let item = &c.items[i];
-            let bg = if i == c.sel { panel.sel } else { panel.bg };
+            let selected = i == c.sel;
+            let bg = if selected { panel.sel } else { panel.bg };
             let base = Style::new().bg(bg);
-            let (kind, kind_color) = kind_label(&item.kind);
+            let normal_name = if selected { base.add_modifier(Modifier::BOLD) } else { base };
+            let hot_name = base.fg(theme.accent).add_modifier(Modifier::BOLD);
+            let (icon, kind, kind_color) = kind_badge(&item.kind);
             let name = fit(item.label(), name_w);
-            let mut spans = vec![
-                Span::styled(" ", base),
-                Span::styled(
-                    format!("{name:<name_w$}"),
-                    if i == c.sel { base.add_modifier(Modifier::BOLD) } else { base },
-                ),
-                Span::styled(format!("  {kind:<kind_w$}"), base.fg(kind_color)),
-            ];
+            let mut spans = vec![Span::styled(" ", base)];
+            push_highlighted_name(
+                &mut spans,
+                item.label(),
+                &name,
+                name_w,
+                typed_query,
+                normal_name,
+                hot_name,
+            );
+            if kind_w > 0 {
+                spans.push(Span::styled("  ", base));
+                if kind.is_empty() {
+                    spans.push(Span::styled(" ".repeat(3 + kind_w), base));
+                } else {
+                    spans.push(Span::styled(format!("{icon} "), base.fg(kind_color)));
+                    spans.push(Span::styled(
+                        format!("{kind:<kind_w$}"),
+                        if selected { base.add_modifier(Modifier::BOLD) } else { base },
+                    ));
+                }
+            }
             if detail_w > 0 {
                 let d = fit(&item.detail, detail_room);
                 spans.push(Span::styled(
                     format!("  {d:<detail_room$}"),
-                    if i == c.sel { base } else { base.fg(Color::Gray) },
+                    if selected { base } else { base.fg(theme.muted) },
                 ));
             }
             spans.push(Span::styled(" ", base));
@@ -408,7 +485,7 @@ pub(super) fn draw_completion(
             Line::from(spans)
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), area);
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 /// IPython's inspect text regrouped for reading: the signature first, then
@@ -535,17 +612,15 @@ pub(super) fn draw_debug(frame: &mut Frame, text: &str, theme: &UiTheme) {
 }
 
 /// `O`: compact output action menu for the selected cell.
-pub(super) fn draw_output_menu(
-    frame: &mut Frame,
-    menu: &crate::app::OutputMenu,
-    theme: &UiTheme,
-) {
-    let toggle_label = if menu.collapsed { "Expand inline output" } else { "Collapse inline output" };
-    let items: [(&str, &str, bool); 7] = [
+pub(super) fn draw_output_menu(frame: &mut Frame, menu: &crate::app::OutputMenu, theme: &UiTheme) {
+    let toggle_label =
+        if menu.collapsed { "Expand inline output" } else { "Collapse inline output" };
+    let items: [(&str, &str, bool); 8] = [
         ("v", "View output fullscreen", true),
         ("o", toggle_label, menu.out_lines > 0),
         ("Y", "Copy output text", menu.out_lines > 0),
         ("c", "Clear cell output", menu.out_lines > 0 || menu.has_image),
+        ("p", "View image popup", menu.has_image),
         ("z", "Zoom image fullscreen", menu.has_image),
         ("s", "Save output to file", menu.out_lines > 0),
         ("i", "Save image to temp file", menu.has_image),
@@ -588,6 +663,71 @@ pub(super) fn draw_output_menu(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+/// Floating modal image viewer (`zp` / `zi` in popup mode / `O` -> `p`).
+pub(super) fn draw_image_popup(
+    frame: &mut Frame,
+    popup: &mut crate::app::ImagePopup,
+    rendered: &Rendered,
+    theme: &UiTheme,
+) {
+    use ratatui_image::sliced::{SignedPosition, SlicedImage};
+    if popup.images.is_empty() {
+        return;
+    }
+    let idx = popup.selected.min(popup.images.len() - 1);
+    popup.selected = idx;
+    let count = popup.images.len();
+    let area = frame.area();
+    let w =
+        ((area.width as u32 * 85) / 100).max(40).min(area.width.saturating_sub(2) as u32) as u16;
+    let h =
+        ((area.height as u32 * 85) / 100).max(12).min(area.height.saturating_sub(2) as u32) as u16;
+    let panel = centered(area, w, h);
+    let item = &mut popup.images[idx];
+    let (pw, ph) = (item.img.width(), item.img.height());
+    let title = if count > 1 {
+        format!(
+            "image [{}/{count}] · cell {} · {} · {pw}x{ph}",
+            item.index,
+            popup.cell + 1,
+            item.mime
+        )
+    } else {
+        format!("image [{}] · cell {} · {} · {pw}x{ph}", item.index, popup.cell + 1, item.mime)
+    };
+    let hint = if count > 1 {
+        "←/→ j/k switch · 1–9 jump · z fullscreen · s save · Esc/q closes"
+    } else {
+        "z fullscreen · s save · Esc/q closes"
+    };
+    let inner = modal(frame, panel, &title, hint, theme);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let needs_fit =
+        item.cached.as_ref().is_none_or(|(cw, ch, _)| *cw != inner.width || *ch != inner.height);
+    if needs_fit {
+        item.cached =
+            rendered.fit_protocol(&item.img, inner).map(|proto| (inner.width, inner.height, proto));
+    }
+    if let Some((_, _, proto)) = &item.cached {
+        let size = proto.size();
+        let pos = SignedPosition {
+            x: (inner.width.saturating_sub(size.width) / 2) as i16,
+            y: (inner.height.saturating_sub(size.height) / 2) as i16,
+        };
+        frame.render_widget(SlicedImage::new(proto, pos), inner);
+    } else {
+        frame.render_widget(
+            Paragraph::new(Line::styled(
+                "(terminal graphics unavailable)",
+                Style::new().fg(theme.muted),
+            )),
+            inner,
+        );
+    }
+}
+
 /// `O` -> `v`: fullscreen scrollable/searchable output inspector.
 pub(super) fn draw_output_view(
     frame: &mut Frame,
@@ -606,11 +746,8 @@ pub(super) fn draw_output_view(
     let width = panel.width.saturating_sub(4) as usize;
     let out_raw = &block.lines[block.src_lines..];
     let needle = view.filter.to_lowercase();
-    let mut lines: Vec<Line<'static>> = if view.wrap {
-        wrap_lines(out_raw, width.max(1) as u16).rows
-    } else {
-        out_raw.to_vec()
-    };
+    let mut lines: Vec<Line<'static>> =
+        if view.wrap { wrap_lines(out_raw, width.max(1) as u16).rows } else { out_raw.to_vec() };
     if !needle.is_empty() {
         lines.retain(|l| {
             let s: String = l.spans.iter().map(|sp| sp.content.as_ref()).collect();
@@ -689,7 +826,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Inside the editor",
         &[
-            ("Tab", "complete (opens by itself after `.`)"),
+            ("Tab", "complete (auto on `.` or 2+ chars)"),
             ("Shift+Tab", "docs for the name under the cursor"),
             ("Tab Shift+Tab", "completion: next / prev (also ↓ ↑)"),
             ("Enter", "completion: accept"),
@@ -708,9 +845,9 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Run",
         &[
-            ("Shift+Enter r", "run + advance"),
-            ("Space Ctrl+Enter", "run in place"),
-            ("X", "run all (selection follows)"),
+            ("Shift+Enter r", "run + advance (or <leader>r)"),
+            ("Space×2 Ctrl+Ent", "run in place (<leader><leader>)"),
+            ("X", "run all (<leader>kx, follows)"),
             ("< >", "run all above / this and below"),
             ("Ctrl+c", "interrupt kernel"),
             ("R", "restart kernel (asks · a: + run all)"),
@@ -732,15 +869,15 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Outputs",
         &[
-            ("O", "output menu (view, copy, save, clear)"),
+            ("O", "output menu (<leader>oo)"),
             ("o", "hide / show output"),
             ("Y", "copy output text to the clipboard"),
             ("c C", "clear output / all outputs"),
             ("[ ]", "scroll long output"),
-            ("zi", "zoom image fullscreen"),
-            ("gi", "toggle rendering images"),
+            ("zi zp", "zoom / popup (<leader>o)"),
+            ("gi gp", "images / popup (<leader>u)"),
             ("Z", "toggle native-size images"),
-            ("zf zl", "fullscreen cell / toggle layout"),
+            ("zf zl", "fullscreen / layout (<leader>u)"),
         ],
     ),
     (
@@ -749,9 +886,9 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
             ("w W", "save / force save"),
             ("S", "save as"),
             ("q", "quit"),
-            (":", "command line (see Commands)"),
+            (":", "command line (:theme :hint)"),
             ("L", "view logs"),
-            ("D", "debug info for this cell"),
+            ("D", "debug info (<leader> +groups)"),
             ("?", "this help (/ filters it)"),
         ],
     ),
@@ -893,4 +1030,225 @@ pub(super) fn draw_help(frame: &mut Frame, help: &mut crate::app::Help, theme: &
             Rect { width: col_w.min(body.width), ..body },
         );
     }
+}
+
+/// Which-key style popup anchored to bottom-right or bottom-left of `body`
+/// while a prefix key (`<leader>`, `g`, `z`, `d`, `y`, `m`, `'`, `` ` ``) is pending.
+pub(super) fn draw_prefix_hint(
+    frame: &mut Frame,
+    app: &crate::app::App,
+    body: Rect,
+    theme: &UiTheme,
+) {
+    use crate::app::Prefix;
+    use crate::config::{Config, PrefixHint};
+
+    if app.prefix_hint == PrefixHint::Off {
+        return;
+    }
+    let Some(prefix) = app.pending else {
+        return;
+    };
+
+    let lbl = app.leader.map(Config::leader_label).unwrap_or_else(|| "leader".into());
+    let (title, entries): (String, Vec<(String, String)>) = match prefix {
+        Prefix::Leader => (
+            format!("leader ({lbl})"),
+            vec![
+                (lbl, "run in place".into()),
+                ("r".into(), "run + next".into()),
+                ("e".into(), "edit cell".into()),
+                ("/".into(), "search".into()),
+                ("w".into(), "save".into()),
+                ("q".into(), "quit".into()),
+                ("?".into(), "help".into()),
+                ("c".into(), "+cell".into()),
+                ("k".into(), "+kernel / run".into()),
+                ("o".into(), "+output".into()),
+                ("u".into(), "+ui / toggle".into()),
+                ("z".into(), "+view / zoom".into()),
+                ("f".into(), "+file / app".into()),
+            ],
+        ),
+        Prefix::LeaderSub('c') => (
+            format!("leader ({lbl}) › c (+cell)"),
+            vec![
+                ("a".into(), "cell below".into()),
+                ("b".into(), "cell above".into()),
+                ("d".into(), "delete cell".into()),
+                ("y".into(), "yank cell".into()),
+                ("p".into(), "paste below".into()),
+                ("P".into(), "paste above".into()),
+                ("t".into(), "cycle type".into()),
+                ("f".into(), "format cell".into()),
+                ("F".into(), "format all".into()),
+                ("m".into(), "merge below".into()),
+                ("J".into(), "move down".into()),
+                ("K".into(), "move up".into()),
+            ],
+        ),
+        Prefix::LeaderSub('k') => (
+            format!("leader ({lbl}) › k (+kernel)"),
+            vec![
+                ("r".into(), "run + next".into()),
+                ("x".into(), "run all".into()),
+                ("<".into(), "run above".into()),
+                (">".into(), "run below".into()),
+                ("R".into(), "restart kernel".into()),
+                ("i".into(), "interrupt".into()),
+                ("s".into(), "switch kernel".into()),
+            ],
+        ),
+        Prefix::LeaderSub('o') => (
+            format!("leader ({lbl}) › o (+output)"),
+            vec![
+                ("o".into(), "output menu".into()),
+                ("v".into(), "output viewer".into()),
+                ("h".into(), "hide / show".into()),
+                ("c".into(), "clear output".into()),
+                ("C".into(), "clear all out".into()),
+                ("y".into(), "yank output".into()),
+                ("p".into(), "image popup".into()),
+                ("z".into(), "zoom image".into()),
+                ("s".into(), "save image".into()),
+            ],
+        ),
+        Prefix::LeaderSub('u') => (
+            format!("leader ({lbl}) › u (+ui)"),
+            vec![
+                ("f".into(), "fullscreen cell".into()),
+                ("l".into(), "fullscreen layout".into()),
+                ("n".into(), "line numbers".into()),
+                ("i".into(), "inline images".into()),
+                ("p".into(), "image popup mode".into()),
+                ("s".into(), "cell style".into()),
+                ("b".into(), "border style".into()),
+                ("h".into(), "prefix hint corner".into()),
+            ],
+        ),
+        Prefix::LeaderSub('z') => (
+            format!("leader ({lbl}) › z (+view)"),
+            vec![
+                ("t".into(), "scroll top".into()),
+                ("z".into(), "center cell".into()),
+                ("b".into(), "scroll bottom".into()),
+                ("f".into(), "fullscreen cell".into()),
+                ("l".into(), "fullscreen layout".into()),
+                ("i".into(), "zoom / popup img".into()),
+                ("p".into(), "image popup".into()),
+                ("n".into(), "native image size".into()),
+            ],
+        ),
+        Prefix::LeaderSub('f') => (
+            format!("leader ({lbl}) › f (+file)"),
+            vec![
+                ("s".into(), "save".into()),
+                ("w".into(), "force save".into()),
+                ("a".into(), "save as".into()),
+                ("l".into(), "view logs".into()),
+                ("d".into(), "debug info".into()),
+                ("c".into(), "command line".into()),
+                ("q".into(), "quit".into()),
+            ],
+        ),
+        Prefix::LeaderSub(_) => return,
+        Prefix::Char('g') => (
+            "prefix g".into(),
+            vec![
+                ("g".into(), "first / [N] cell".into()),
+                ("l".into(), "line numbers".into()),
+                ("i".into(), "inline images".into()),
+                ("p".into(), "popup mode".into()),
+            ],
+        ),
+        Prefix::Char('z') => (
+            "prefix z".into(),
+            vec![
+                ("t".into(), "scroll top".into()),
+                ("z".into(), "center cell".into()),
+                ("b".into(), "scroll bottom".into()),
+                ("f".into(), "fullscreen".into()),
+                ("l".into(), "toggle layout".into()),
+                ("i".into(), "zoom / popup img".into()),
+                ("p".into(), "image popup".into()),
+            ],
+        ),
+        Prefix::Char('d') => ("prefix d".into(), vec![("d".into(), "delete cell".into())]),
+        Prefix::Char('y') => ("prefix y".into(), vec![("y".into(), "yank cell".into())]),
+        Prefix::Char('m') => ("prefix m".into(), vec![("a-z".into(), "set mark".into())]),
+        Prefix::Char(q @ ('\'' | '`')) => {
+            let mut marks: Vec<(char, usize)> =
+                app.marks.keys().filter_map(|&k| app.mark_cell(k).map(|idx| (k, idx))).collect();
+            marks.sort_by_key(|(k, _)| *k);
+            let entries = if marks.is_empty() {
+                vec![("-".into(), "no marks set".into())]
+            } else {
+                marks
+                    .into_iter()
+                    .map(|(k, idx)| (k.to_string(), format!("cell {}", idx + 1)))
+                    .collect()
+            };
+            (format!("prefix {q}"), entries)
+        }
+        Prefix::Char(_) => return,
+    };
+
+    if entries.is_empty() || body.width < 12 || body.height < 4 {
+        return;
+    }
+
+    let key_style = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
+    let group_style = Style::new().fg(theme.markdown).add_modifier(Modifier::BOLD);
+    let desc_style_for = |d: &str| if d.starts_with('+') { group_style } else { Style::default() };
+    let sep_style = Style::new().fg(theme.muted);
+
+    let key_w = entries.iter().map(|(k, _)| k.width()).max().unwrap_or(1);
+    let desc_w = entries.iter().map(|(_, d)| d.width()).max().unwrap_or(1);
+    let cell_w = key_w + 2 + desc_w;
+
+    // Use 2 columns for long lists (like <leader>) when there is room.
+    let two_cols = entries.len() > 8 && body.width >= (cell_w * 2 + 7) as u16;
+    let lines: Vec<Line<'static>> = if two_cols {
+        let rows = entries.len().div_ceil(2);
+        (0..rows)
+            .map(|r| {
+                let mut spans = Vec::new();
+                let (lk, ld) = &entries[r];
+                spans.push(Span::styled(format!("{lk:<key_w$}"), key_style));
+                spans.push(Span::styled(format!("  {ld:<desc_w$}"), desc_style_for(ld)));
+                if let Some((rk, rd)) = entries.get(r + rows) {
+                    spans.push(Span::styled(" │ ", sep_style));
+                    spans.push(Span::styled(format!("{rk:<key_w$}"), key_style));
+                    spans.push(Span::styled(format!("  {rd}"), desc_style_for(rd)));
+                }
+                Line::from(spans)
+            })
+            .collect()
+    } else {
+        entries
+            .iter()
+            .map(|(k, d)| {
+                Line::from(vec![
+                    Span::styled(format!("{k:<key_w$}"), key_style),
+                    Span::styled(format!("  {d}"), desc_style_for(d)),
+                ])
+            })
+            .collect()
+    };
+
+    let hint = "Esc";
+    let content_w = lines.iter().map(Line::width).max().unwrap_or(0);
+    let chrome_w = title.width().max(hint.len()) + 2;
+    let w = (content_w.max(chrome_w) as u16 + 4).min(body.width);
+    let h = (lines.len() as u16 + 2).min(body.height);
+    let margin = u16::from(body.width >= w + 2);
+    let x = match app.prefix_hint {
+        PrefixHint::BottomRight => body.x + body.width.saturating_sub(w + margin),
+        PrefixHint::BottomLeft => body.x + margin,
+        PrefixHint::Off => return,
+    };
+    let y = body.y + body.height.saturating_sub(h);
+    let area = Rect { x, y, width: w, height: h };
+    let inner = modal(frame, area, &title, hint, theme);
+    frame.render_widget(Paragraph::new(lines), inner);
 }

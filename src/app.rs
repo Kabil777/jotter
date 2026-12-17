@@ -21,6 +21,7 @@ use crate::{
 
 mod cellops;
 mod completion;
+mod diagnostics;
 mod edit;
 mod exec;
 mod keys;
@@ -31,7 +32,8 @@ mod signature;
 pub(super) mod tests;
 
 use cellops::CellOp;
-pub use completion::Completion;
+pub use completion::{Completion, fuzzy_match};
+pub use diagnostics::{DiagSeverity, Diagnostic};
 use persist::{expand_tilde, mtime};
 pub use signature::SigHelp;
 
@@ -122,6 +124,14 @@ pub enum PromptKind {
     Command,
 }
 
+/// Active two-key prefix waiting on its second key in normal mode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Prefix {
+    Leader,
+    LeaderSub(char),
+    Char(char),
+}
+
 /// Screen position for the selected cell (vim's zt / zz / zb).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align {
@@ -180,6 +190,23 @@ pub struct OutputView {
     pub typing: bool,
 }
 
+/// A single decoded output image inside `Overlay::ImagePopup`.
+pub struct PopupImage {
+    /// 1-based index among captured images in the cell output (`image[1, 2]`).
+    pub index: usize,
+    pub mime: String,
+    pub img: image::DynamicImage,
+    /// Cached `(inner_w, inner_h, protocol)` so switching/resizing stays fast.
+    pub cached: Option<(u16, u16, ratatui_image::sliced::SlicedProtocol)>,
+}
+
+/// Floating modal popup to inspect captured output images (`zp` / `zi` / `O -> p`).
+pub struct ImagePopup {
+    pub cell: usize,
+    pub images: Vec<PopupImage>,
+    pub selected: usize,
+}
+
 /// What covers the notebook, one at a time; keys go to it first.
 pub enum Overlay {
     /// `?`: the key reference.
@@ -192,6 +219,8 @@ pub enum Overlay {
     Debug(String),
     /// `zi`: an image, fullscreen.
     Zoom(ratatui_image::sliced::SlicedProtocol),
+    /// `zp` / `zi` (in popup mode): floating modal image viewer.
+    ImagePopup(ImagePopup),
     /// `O`: output action menu.
     OutputMenu(OutputMenu),
     /// `O` -> `v`: fullscreen output viewer.
@@ -246,7 +275,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("rows", "output rows shown: rows 30, or rows for the config's"),
     ("delm", "delete marks: delm ab"),
     ("delm!", "delete all marks"),
-    ("theme", "UI theme: auto, catppuccin-mocha, tokyo-night, gruvbox-dark, nord, minimal-dark, minimal-light"),
+    (
+        "theme",
+        "theme (UI + syntax): auto, gruvbox-dark, catppuccin-mocha, tokyo-night, nord, minimal-dark, minimal-light",
+    ),
     ("style", "cell style: bordered or gutter"),
     ("border", "border type: rounded, plain, double, thick"),
     ("status", "status bar: full, minimal, hidden"),
@@ -255,6 +287,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("output", "open output menu for selected cell"),
     ("ln", "toggle line numbers in code cells"),
     ("images", "toggle rendering images"),
+    ("imagepopup", "toggle popup mode for output images"),
+    ("hint", "prefix hint popup: bottom-right, bottom-left, off"),
     ("saveimage", "save cell image output to temp dir"),
 ];
 
@@ -374,8 +408,8 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// Pending question; the next key answers it (shown on the status line).
     pub confirm: Option<Confirm>,
-    /// First key of a two-key chord (dd, yy, gg).
-    pending: Option<char>,
+    /// First key of a two-key chord (`<leader>`, `dd`, `yy`, `gg`, `z*`, ...).
+    pub pending: Option<Prefix>,
     /// Vim-style jump list of cell ids (ids survive inserts and moves);
     /// `jump_at` == len means "at the newest position, not in the list".
     jumps: Vec<String>,
@@ -402,6 +436,8 @@ pub struct App {
     pub completion: Option<Completion>,
     /// Signature help for the call the cursor is in.
     pub signature: Option<SigHelp>,
+    /// Inline warnings & errors for the active code cell.
+    diag: diagnostics::DiagnosticsState,
     /// inspect_request msg_id awaiting its reply.
     pending_inspect: Option<String>,
     undo_stack: Vec<CellOp>,
@@ -426,6 +462,12 @@ pub struct App {
     pub show_line_numbers: bool,
     /// Render inline/output images (`gi` or `:images`).
     pub render_images: bool,
+    /// Record captured output images as `image[1, 2]` and view in a popup (`gp` or `:imagepopup`).
+    pub image_popup: bool,
+    /// Configured leader key in notebook mode (`None` = disabled).
+    pub leader: Option<char>,
+    /// Where to render the prefix hint popup (`bottom-right`, `bottom-left`, `off`).
+    pub prefix_hint: crate::config::PrefixHint,
 }
 
 /// Jump list depth (vim's is 100).
@@ -504,12 +546,13 @@ impl App {
             kernel_pick: None,
             completion: None,
             signature: None,
+            diag: Default::default(),
             pending_inspect: None,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             count: None,
             logged_status: None,
-            ui_theme: crate::config::get().ui_theme,
+            ui_theme: crate::config::get().ui_theme(),
             cell_style: crate::config::get().ui.cell_style,
             border_type: crate::config::get().ui.border_type,
             status_bar: crate::config::get().ui.status_bar,
@@ -517,12 +560,16 @@ impl App {
             fullscreen_layout: crate::config::get().ui.fullscreen_layout,
             show_line_numbers: crate::config::get().ui.show_line_numbers,
             render_images: crate::config::get().ui.render_images,
+            image_popup: crate::config::get().ui.image_popup,
+            leader: crate::config::get().leader_char(),
+            prefix_hint: crate::config::get().ui.prefix_hint,
         };
         app.disk_mtime = mtime(&app.path);
         if is_new && !app.is_scratch() {
             app.message = Some(format!("new notebook — w creates {}", app.path.display()));
         }
         app.check_autosave();
+        app.schedule_diagnostics();
         Ok(app)
     }
 

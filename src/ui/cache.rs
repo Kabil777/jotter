@@ -59,6 +59,8 @@ pub struct Rendered {
     pub(super) max_view_img_rows: u16,
     /// Whether images (plots, markdown images, rendered math) are rendered.
     pub(super) render_images: bool,
+    /// Record captured output images as `image[1, 2]` placeholders and view via popup.
+    pub(super) image_popup: bool,
     /// Cached highlighted+wrapped live editor buffer `(src, lang, line_count, visual, wrap_w, wrapped)`.
     #[allow(clippy::type_complexity)]
     pub(super) editor_cache: Option<(
@@ -69,6 +71,10 @@ pub struct Rendered {
         u16,
         super::block::Wrapped,
     )>,
+    /// Background syntax warmup completion flags (starts true unless
+    /// `warmup_syntaxes` is launched).
+    md_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    code_ready: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub blocks: Vec<CellBlock>,
     /// Frames drawn, for the blocks' `seen`.
     pub(super) frame: u64,
@@ -120,12 +126,45 @@ fn user_syntax_dir() -> Option<std::path::PathBuf> {
     crate::config::path().and_then(|p| Some(p.parent()?.join("syntaxes")))
 }
 
+static BUNDLED_SYNTAXES: std::sync::OnceLock<SyntaxSet> = std::sync::OnceLock::new();
+static DEFAULT_THEMES: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
+static EXTRA_THEMES: std::sync::OnceLock<two_face::theme::EmbeddedLazyThemeSet> =
+    std::sync::OnceLock::new();
+
+pub(crate) fn resolve_syntax_theme(name: &str) -> Theme {
+    use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
+
+    let extra = EXTRA_THEMES.get_or_init(two_face::theme::extra);
+    let alias = match name.trim().to_ascii_lowercase().as_str() {
+        "gruvbox" | "gruvbox-dark" => Some(EmbeddedThemeName::GruvboxDark),
+        "gruvbox-light" => Some(EmbeddedThemeName::GruvboxLight),
+        "catppuccin-mocha" | "catppuccin" => Some(EmbeddedThemeName::CatppuccinMocha),
+        "catppuccin-frappe" => Some(EmbeddedThemeName::CatppuccinFrappe),
+        "catppuccin-macchiato" => Some(EmbeddedThemeName::CatppuccinMacchiato),
+        "catppuccin-latte" => Some(EmbeddedThemeName::CatppuccinLatte),
+        "nord" => Some(EmbeddedThemeName::Nord),
+        "dracula" => Some(EmbeddedThemeName::Dracula),
+        _ => None,
+    };
+    if let Some(id) = alias {
+        return extra.get(id).clone();
+    }
+    if let Some(&id) =
+        EmbeddedLazyThemeSet::theme_names().iter().find(|t| t.as_name().eq_ignore_ascii_case(name))
+    {
+        return extra.get(id).clone();
+    }
+    let themes = &DEFAULT_THEMES.get_or_init(ThemeSet::load_defaults).themes;
+    themes.get(name).or_else(|| themes.get("base16-ocean.dark")).expect("bundled theme").clone()
+}
+
 /// Code grammars: syntect's own set plus bat's (Julia, TOML, TypeScript, ...),
 /// and the user's from their syntaxes folder. Kept as two sets: adding to the
 /// prebuilt set would deserialize and re-link every bundled grammar at startup.
+#[derive(Clone)]
 pub(super) struct Syntaxes {
-    bundled: SyntaxSet,
-    user: Option<SyntaxSet>,
+    bundled: &'static SyntaxSet,
+    user: Option<std::sync::Arc<SyntaxSet>>,
 }
 
 impl Syntaxes {
@@ -134,20 +173,22 @@ impl Syntaxes {
     }
 
     pub(super) fn with_user_dir(dir: Option<std::path::PathBuf>) -> Self {
-        Self { bundled: two_face::syntax::extra_newlines(), user: dir.and_then(user_set) }
+        let bundled = BUNDLED_SYNTAXES.get_or_init(two_face::syntax::extra_newlines);
+        Self { bundled, user: dir.and_then(user_set).map(std::sync::Arc::new) }
     }
 
     /// The grammar for `token` (a name or an extension) and the set it belongs
     /// to, which highlighting needs. A user grammar wins over a bundled one.
     pub(super) fn find(&self, token: &str) -> Option<(&SyntaxReference, &SyntaxSet)> {
         self.user
-            .iter()
-            .chain([&self.bundled])
+            .as_deref()
+            .into_iter()
+            .chain([self.bundled])
             .find_map(|set| Some((set.find_syntax_by_token(token)?, set)))
     }
 
     fn plain_text(&self) -> (&SyntaxReference, &SyntaxSet) {
-        (self.bundled.find_syntax_plain_text(), &self.bundled)
+        (self.bundled.find_syntax_plain_text(), self.bundled)
     }
 }
 
@@ -198,11 +239,7 @@ fn syntax_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 impl Rendered {
     pub fn build(nb: &Notebook, picker: Option<Picker>, dir: std::path::PathBuf) -> Self {
         let syntaxes = Syntaxes::load();
-        let mut themes = ThemeSet::load_defaults().themes;
-        let theme = themes
-            .remove(&crate::config::get().theme)
-            .or_else(|| themes.remove("base16-ocean.dark"))
-            .expect("bundled theme");
+        let theme = resolve_syntax_theme(&crate::config::get().theme);
         let mut r = Self {
             syntaxes,
             theme,
@@ -215,12 +252,68 @@ impl Rendered {
             out_chrome: 0,
             max_view_img_rows: 0,
             render_images: true,
+            image_popup: false,
             editor_cache: None,
+            md_ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            code_ready: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
             blocks: Vec::new(),
             frame: 0,
         };
         r.blocks = nb.cells.iter().map(|_| CellBlock::empty()).collect();
         r
+    }
+
+    /// Whether background warmup for `lang` has finished (so live editor
+    /// highlighting won't block the UI thread).
+    pub fn is_syntax_ready(&self, lang: &str) -> bool {
+        use std::sync::atomic::Ordering;
+        if lang == "md" {
+            self.md_ready.load(Ordering::Relaxed)
+        } else if lang == self.code_lang() {
+            self.code_ready.load(Ordering::Relaxed)
+        } else {
+            true
+        }
+    }
+
+    /// Pre-compile syntect regexes for the notebook's code language and
+    /// markdown off the UI thread so entering the first cell doesn't stall.
+    pub fn warmup_syntaxes(&self, tx: tokio::sync::mpsc::UnboundedSender<crate::kernel::Event>) {
+        use std::sync::atomic::Ordering;
+        self.md_ready.store(false, Ordering::Relaxed);
+        self.code_ready.store(false, Ordering::Relaxed);
+
+        let spawn_warm =
+            |lang: String,
+             sample: &'static str,
+             flag: std::sync::Arc<std::sync::atomic::AtomicBool>,
+             tx: tokio::sync::mpsc::UnboundedSender<crate::kernel::Event>| {
+                let syntaxes = self.syntaxes.clone();
+                let theme = self.theme.clone();
+                std::thread::spawn(move || {
+                    let (syntax, set) =
+                        syntaxes.find(&lang).unwrap_or_else(|| syntaxes.plain_text());
+                    let mut hl = HighlightLines::new(syntax, &theme);
+                    for line in LinesWithEndings::from(sample) {
+                        let _ = hl.highlight_line(line, set);
+                    }
+                    flag.store(true, Ordering::Release);
+                    let _ = tx.send(crate::kernel::Event::Redraw);
+                });
+            };
+
+        spawn_warm(
+            "md".into(),
+            "# h\n\n**b** *i* `c` [l](u) $m$\n\n- item\n\n> q\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\n```\n",
+            self.md_ready.clone(),
+            tx.clone(),
+        );
+        spawn_warm(
+            self.code_lang().to_string(),
+            "import x\ndef f(a):\n    return a + 1\n",
+            self.code_ready.clone(),
+            tx,
+        );
     }
 
     /// The terminal's graphics, once it has been asked (None: no images).
@@ -237,6 +330,22 @@ impl Rendered {
                 b.laid_for = None;
             }
         }
+    }
+
+    /// Toggle popup mode for output images (`image[1, 2]` placeholders);
+    /// evicts cached blocks so they rebuild.
+    pub fn set_image_popup(&mut self, on: bool) {
+        if self.image_popup != on {
+            self.image_popup = on;
+            for b in &mut self.blocks {
+                b.evict();
+                b.laid_for = None;
+            }
+        }
+    }
+
+    pub fn has_picker(&self) -> bool {
+        self.picker.is_some()
     }
 
     /// Cap image heights to 40% of the current viewport height.
@@ -414,7 +523,13 @@ impl Rendered {
 
     /// Re-render every cell (external reload, font-size change).
     pub fn rebuild_all(&mut self, nb: &Notebook) {
+        self.editor_cache = None;
         self.blocks = nb.cells.iter().map(|_| CellBlock::empty()).collect();
+    }
+
+    pub fn set_syntax_theme(&mut self, name: &str, nb: &Notebook) {
+        self.theme = resolve_syntax_theme(name);
+        self.rebuild_all(nb);
     }
 
     /// Terminal resized. Reflow is free, but a *font-size* change (terminal
@@ -509,7 +624,12 @@ impl Rendered {
             (self.highlight(&cell.source, self.cell_lang(cell)), Vec::new(), Vec::new())
         };
         let src_lines = lines.len();
+        let mut captured_images: Vec<usize> = Vec::new();
         for output in cell.outputs.iter().flatten() {
+            if self.image_popup && output_image_mime(output).is_some() {
+                captured_images.push(captured_images.len() + 1);
+                continue;
+            }
             let data = output.get("data");
             // A kernel that offers text/html means latex and markdown as
             // stand-ins for it (IRkernel sends all of them for `1:3`, the
@@ -527,9 +647,16 @@ impl Rendered {
                 images.extend(
                     md_images.into_iter().map(|im| InlineImage { line: im.line + base, ..im }),
                 );
+            } else if est {
+                lines.extend(output_lines_est(output));
             } else {
                 lines.extend(output_lines(output));
             }
+        }
+        if !captured_images.is_empty() {
+            let list =
+                captured_images.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
+            lines.push(Line::styled(format!("image[{list}]"), OUTPUT_STYLE));
         }
         let mut block = CellBlock {
             lines,
@@ -631,8 +758,8 @@ impl Rendered {
             return Some(px);
         }
         // less the gutter: images in a source (markdown) sit right of it
-        let max_w =
-            self.width.saturating_sub(self.src_chrome.max(self.out_chrome)) as u32 * font.width as u32;
+        let max_w = self.width.saturating_sub(self.src_chrome.max(self.out_chrome)) as u32
+            * font.width as u32;
         let cfg_rows = max_image_rows();
         let cap_rows = match (cfg_rows, self.max_view_img_rows) {
             (0, 0) => 0,
@@ -724,16 +851,39 @@ impl Rendered {
     /// `z`: the cell's first image output, re-decoded at native resolution and
     /// fitted to the screen for a fullscreen overlay. One-off, nothing cached.
     pub fn zoom_image(&self, cell: &Cell, area: Rect) -> Option<SlicedProtocol> {
-        let picker = self.picker.as_ref()?;
         let img = cell.outputs.iter().flatten().find_map(|o| self.decode_output_image(o))?;
+        self.fit_protocol(&img, area)
+    }
+
+    /// Fit `img` proportionally into `area` and build a display protocol.
+    pub fn fit_protocol(&self, img: &image::DynamicImage, area: Rect) -> Option<SlicedProtocol> {
+        let picker = self.picker.as_ref()?;
         let font = picker.font_size();
         let (max_w, max_h) = (
             (area.width as u32 * font.width as u32).max(1),
             (area.height as u32 * font.height as u32).max(1),
         );
-        // fits the screen both ways: a small figure is enlarged
+        // fits the area both ways: a small figure is enlarged, a large one shrinks
         let img = img.resize(max_w, max_h, image::imageops::FilterType::Lanczos3);
         SlicedProtocol::new(picker, img, None).ok()
+    }
+
+    /// Decode every captured image output in `cell` for `Overlay::ImagePopup`.
+    pub fn collect_popup_images(&self, cell: &Cell) -> Vec<crate::app::PopupImage> {
+        let mut out = Vec::new();
+        for output in cell.outputs.iter().flatten() {
+            let Some(mime) = output_image_mime(output) else { continue };
+            if let Some(img) = self.decode_output_image(output) {
+                let index = out.len() + 1;
+                out.push(crate::app::PopupImage {
+                    index,
+                    mime: mime.to_string(),
+                    img,
+                    cached: None,
+                });
+            }
+        }
+        out
     }
 
     /// `Z`: re-render a cell with its output images at native size (or back).
@@ -1011,7 +1161,7 @@ pub(super) fn expand_tabs(text: &str) -> String {
     out
 }
 
-pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
+fn output_text_bounded(output: &Value) -> Option<(String, Style)> {
     let (text, style) = match output["output_type"].as_str() {
         Some("stream") => (
             join_multiline(&output["text"]),
@@ -1022,11 +1172,10 @@ pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
             let plain = join_multiline(&data["text/plain"]);
             if !plain.is_empty() {
                 (plain, OUTPUT_STYLE)
-            } else if let Some(obj) = data.as_object() {
+            } else {
+                let obj = data.as_object()?;
                 // no renderable rep (or no graphics): name what's there
                 (obj.keys().map(|k| format!("[{k}]")).collect::<Vec<_>>().join(" "), OUTPUT_STYLE)
-            } else {
-                return vec![];
             }
         }
         Some("error") => (
@@ -1038,7 +1187,7 @@ pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
             },
             ERROR_STYLE,
         ),
-        _ => return vec![],
+        _ => return None,
     };
     // any remaining \r is a pending-overwrite marker from stream collapsing;
     // cap huge lines/outputs so pathological kernel spam never hangs the UI
@@ -1061,7 +1210,48 @@ pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
             bounded.push_str(l);
         }
     }
-    let text = expand_tabs(&bounded);
+    Some((expand_tabs(&bounded), style))
+}
+
+/// Fast layout-pass output lines: avoids ANSI parsing when there are no
+/// escapes, producing identical line widths for wrapping.
+pub(super) fn output_lines_est(output: &Value) -> Vec<Line<'static>> {
+    let Some((text, style)) = output_text_bounded(output) else {
+        return vec![];
+    };
+    if !text.contains('\x1b') && !text.is_empty() {
+        return text.lines().map(|l| Line::raw(l.to_string())).collect();
+    }
+    output_lines_from_text(text, style)
+}
+
+pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
+    let Some((text, style)) = output_text_bounded(output) else {
+        return vec![];
+    };
+    output_lines_from_text(text, style)
+}
+
+/// Short image kind label if `output` carries a raster or SVG image.
+pub fn output_image_mime(output: &Value) -> Option<&'static str> {
+    let data = output.get("data")?;
+    [("image/png", "png"), ("image/jpeg", "jpeg"), ("image/gif", "gif"), ("image/svg+xml", "svg")]
+        .into_iter()
+        .find_map(|(mime, label)| data.get(mime).map(|_| label))
+}
+
+/// Short image kind label + decoded bytes/SVG for saving an output image.
+pub fn output_image_bytes(output: &Value) -> Option<(&'static str, Vec<u8>)> {
+    let data = output.get("data")?;
+    for (mime, ext) in [("image/png", "png"), ("image/jpeg", "jpg"), ("image/gif", "gif")] {
+        if let Some(v) = data.get(mime) {
+            return Some((ext, b64_bytes(v)?));
+        }
+    }
+    data.get("image/svg+xml").map(|v| ("svg", join_multiline(v).into_bytes()))
+}
+
+pub(super) fn output_lines_from_text(text: String, style: Style) -> Vec<Line<'static>> {
     match text.into_text() {
         Ok(t) => t
             .lines

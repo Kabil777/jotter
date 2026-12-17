@@ -338,6 +338,7 @@ impl App {
                         self.run_cell(idx);
                     }
                 }
+                self.schedule_diagnostics();
             }
             Event::LaunchFailed { launch, .. } if launch != self.exec.launch => {}
             Event::LaunchFailed { reason, .. } => self.no_kernel(reason),
@@ -430,6 +431,7 @@ impl App {
                 {
                     meta.insert("language_info".into(), info);
                 }
+                self.schedule_diagnostics();
             }
             Event::Output { parent, output } => {
                 if let Some(idx) = self.target_cell(&parent) {
@@ -485,6 +487,15 @@ impl App {
                 self.message = Some(format!("{reason} — R to restart"));
             }
             Event::Info(s) => self.message = Some(s),
+            Event::Redraw => {}
+            Event::Diagnostics { epoch, cell_id, source, items } => {
+                if epoch == self.diag.pending_gen
+                    && self.active_cell_id(self.selected) == cell_id
+                    && self.active_cell_source_string().as_deref() == Some(source.as_str())
+                {
+                    self.diag.lint = Some((cell_id, source, items));
+                }
+            }
         }
     }
 }

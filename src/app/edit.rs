@@ -142,14 +142,11 @@ impl App {
             return;
         };
         let source = cell.source.clone();
-        let mut editor = self.make_backend(&source);
+        let mut editor = self.make_backend(&source, insert);
         // an error from loading the user's nvim config: show it now, not on
         // the first key
         if let Some(notice) = editor.take_notice() {
             self.message = Some(notice);
-        }
-        if insert {
-            let _ = editor.input(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
         }
         self.editor = Some(editor);
         if crate::config::get().ui.fullscreen_on_edit {
@@ -158,12 +155,20 @@ impl App {
         }
     }
 
+    fn builtin_backend(source: &str, insert: bool) -> Backend {
+        let mut ed = Editor::new(source);
+        if insert {
+            let _ = ed.input(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        }
+        Backend::Builtin(ed)
+    }
+
     /// The editor backend: nvim when `use_nvim`, else the builtin. A failed
     /// nvim start falls back to the builtin for the rest of the session, with
     /// one status message, so editing always works.
-    pub(super) fn make_backend(&mut self, source: &str) -> Backend {
+    pub(super) fn make_backend(&mut self, source: &str, insert: bool) -> Backend {
         if !self.use_nvim {
-            return Backend::Builtin(Editor::new(source));
+            return Self::builtin_backend(source, insert);
         }
         let key = self.cell_key();
         let filetype = self.cell_filetype();
@@ -180,23 +185,32 @@ impl App {
             Some(h) => {
                 self.nvim_spawn = Some(h);
                 self.message = Some("nvim still loading — using builtin for this edit".into());
-                return Backend::Builtin(Editor::new(source));
+                return Self::builtin_backend(source, insert);
             }
             None => None,
         };
-        let opened = existing
-            .map(Ok)
-            .or(started)
-            .unwrap_or_else(|| NvimSession::spawn(user_config))
-            .and_then(|s| NvimCell::open(s, &key, source, &filetype));
-        let opened = match opened {
-            // parked session died in the background: one respawn attempt
-            Err(_) if had_existing => NvimSession::spawn(user_config)
-                .and_then(|s| NvimCell::open(s, &key, source, &filetype)),
-            other => other,
+        let session = match existing.map(Ok).or(started) {
+            Some(res) => res,
+            None => {
+                self.nvim_spawn = Some(std::thread::spawn(move || NvimSession::spawn(user_config)));
+                self.message = Some("starting nvim — using builtin for this edit".into());
+                return Self::builtin_backend(source, insert);
+            }
         };
+        let opened = session.and_then(|s| NvimCell::open_mode(s, &key, source, &filetype, insert));
         match opened {
             Ok(cell) => Backend::Nvim(cell),
+            Err(e) if had_existing || crate::nvim::is_busy(&e) => {
+                // parked session died or timed out opening: respawn off the UI
+                // thread and let this edit proceed immediately in builtin.
+                self.nvim_spawn = Some(std::thread::spawn(move || NvimSession::spawn(user_config)));
+                self.message = Some(if had_existing {
+                    "nvim restarted — using builtin for this edit".into()
+                } else {
+                    "nvim busy — using builtin for this edit".into()
+                });
+                Self::builtin_backend(source, insert)
+            }
             Err(e) => {
                 // not again this session: with a broken user config every
                 // attempt can wait the whole startup budget
@@ -216,7 +230,7 @@ impl App {
                     "nvim unavailable — builtin editor until restart; set {way_out} to avoid \
                      this ({e:#})"
                 ));
-                Backend::Builtin(Editor::new(source))
+                Self::builtin_backend(source, insert)
             }
         }
     }

@@ -35,10 +35,10 @@ pub use cache::{Rendered, is_latex_raw, notebook_language, output_image_bytes, o
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_image_popup, draw_kernels, draw_logs,
-    draw_output_menu, draw_output_view, draw_pager, draw_signature, draw_stdin,
+    draw_output_menu, draw_output_view, draw_pager, draw_prefix_hint, draw_signature, draw_stdin,
 };
 
-const OUTPUT_STYLE: Style = Style::new().fg(Color::Gray);
+const OUTPUT_STYLE: Style = Style::new();
 const ERROR_STYLE: Style = Style::new().fg(Color::Red);
 /// stderr: told apart from stdout, quieter than a traceback.
 const STDERR_STYLE: Style = Style::new().fg(Color::Red).add_modifier(Modifier::DIM);
@@ -132,9 +132,7 @@ pub fn output_chrome_w(style: crate::config::CellStyle, pad: u16) -> u16 {
     }
 }
 
-fn border_chars(
-    b: crate::config::BorderStyle,
-) -> (char, char, char, char, char, char, char, char) {
+fn border_chars(b: crate::config::BorderStyle) -> (char, char, char, char, char, char, char, char) {
     use crate::config::BorderStyle;
     match b {
         BorderStyle::Rounded => ('╭', '╮', '╰', '╯', '─', '│', '├', '┤'),
@@ -151,11 +149,7 @@ fn card_border_style(_cell: &Cell, pick: Pick, theme: &UiTheme) -> Style {
         Pick::Off => theme.border,
     };
     let s = Style::new().fg(color);
-    if pick != Pick::Off {
-        s.add_modifier(Modifier::BOLD)
-    } else {
-        s.add_modifier(Modifier::DIM)
-    }
+    if pick != Pick::Off { s.add_modifier(Modifier::BOLD) } else { s.add_modifier(Modifier::DIM) }
 }
 
 fn dim_if_inactive(mut line: Line<'static>, pick: Pick) -> Line<'static> {
@@ -197,12 +191,7 @@ fn card_top_line(
     let (tl, tr, _, _, h, _, _, _) = border_chars(border_type);
     let bstyle = card_border_style(cell, pick, theme);
     let accent = pick.color(cell, theme);
-    let mut label_style = Style::new().fg(accent).add_modifier(Modifier::BOLD);
-    if pick != Pick::Off {
-        label_style = label_style.add_modifier(Modifier::REVERSED);
-    } else {
-        label_style = label_style.add_modifier(Modifier::DIM);
-    }
+    let label_style = bstyle;
     let label = cell_label(cell, run);
     let mut spans = vec![
         Span::styled(format!("{tl}{h} "), bstyle),
@@ -319,6 +308,7 @@ fn gutter_span(cell: &Cell, pick: Pick, theme: &UiTheme) -> Span<'static> {
 /// Cell header: gutter, label (`In [3]`, `markdown`, ...), edit marker,
 /// timing, then a rule to the right edge so cells read as separate blocks.
 /// `run`: None = idle, Some(false) = queued, Some(true) = executing.
+#[allow(clippy::too_many_arguments)]
 fn header_line(
     cell: &Cell,
     pick: Pick,
@@ -342,35 +332,29 @@ fn header_line(
         other => other.to_string(),
     };
     let color = pick.color(cell, theme);
-    let mut label_style = Style::new().fg(color).add_modifier(Modifier::BOLD);
-    if pick != Pick::Off {
-        label_style = label_style.add_modifier(Modifier::REVERSED);
-    } else {
-        label_style = label_style.add_modifier(Modifier::DIM);
-    }
+    let bstyle = card_border_style(cell, pick, theme);
+    let label_style = bstyle;
     let rule = if pick != Pick::Off {
-        Style::new().fg(color)
+        bstyle
     } else {
         Style::new().fg(theme.border).add_modifier(Modifier::DIM)
     };
-    let mut spans = vec![
-        gutter_span(cell, pick, theme),
-        Span::styled(format!(" {label} "), label_style),
-    ];
+    let mut spans =
+        vec![gutter_span(cell, pick, theme), Span::styled(format!(" {label} "), label_style)];
     if editing {
         spans.push(Span::styled(" ✎", Style::new().fg(color)));
     }
     if !marks.is_empty() {
-        spans.push(Span::styled(format!(" {marks}"), Style::new().fg(theme.mark).add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(
+            format!(" {marks}"),
+            Style::new().fg(theme.mark).add_modifier(Modifier::BOLD),
+        ));
     }
     if run.is_none()
         && crate::config::get().ui.show_execution_time
         && let Some(d) = elapsed
     {
-        spans.push(Span::styled(
-            format!(" · {}", fmt_duration(d)),
-            Style::new().fg(theme.muted),
-        ));
+        spans.push(Span::styled(format!(" · {}", fmt_duration(d)), Style::new().fg(theme.muted)));
     }
     let used: usize = spans.iter().map(Span::width).sum();
     let fill = (width as usize).saturating_sub(used + 1);
@@ -490,9 +474,8 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         && app.fullscreen_layout == crate::config::FullscreenLayout::Split
         && body.width >= 60
     {
-        let [l, r] =
-            Layout::horizontal([Constraint::Percentage(80), Constraint::Percentage(20)])
-                .areas(body);
+        let [l, r] = Layout::horizontal([Constraint::Percentage(80), Constraint::Percentage(20)])
+            .areas(body);
         Some((l, r))
     } else {
         None
@@ -504,11 +487,8 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     } else {
         source_chrome_w(app.cell_style, pad) + ln_w
     };
-    let out_chrome = if split.is_some() {
-        2 * (1 + pad)
-    } else {
-        output_chrome_w(app.cell_style, pad)
-    };
+    let out_chrome =
+        if split.is_some() { 2 * (1 + pad) } else { output_chrome_w(app.cell_style, pad) };
     app.rendered.set_render_images(app.render_images);
     app.rendered.set_image_popup(app.image_popup);
     app.rendered.set_viewport_height(body.height);
@@ -534,11 +514,13 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
             let wrap_w = layout_w.saturating_sub(src_chrome).max(1);
             let ready = app.rendered.is_syntax_ready(&lang);
             let hit = ready
-                && app.rendered.editor_cache.as_ref().is_some_and(
-                    |(s, l, lc, v, w, _)| {
-                        *s == editor_src && *l == lang && *lc == line_count && *v == visual && *w == wrap_w
-                    },
-                );
+                && app.rendered.editor_cache.as_ref().is_some_and(|(s, l, lc, v, w, _)| {
+                    *s == editor_src
+                        && *l == lang
+                        && *lc == line_count
+                        && *v == visual
+                        && *w == wrap_w
+                });
             if hit {
                 app.rendered.editor_cache.as_ref().unwrap().5.clone()
             } else {
@@ -550,7 +532,8 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                 logical.resize(line_count, Line::raw(""));
                 if let Some((kind, anchor, cursor)) = visual {
                     for (row, l) in logical.iter_mut().enumerate() {
-                        if let Some((from, to)) = sel_range(kind, anchor, cursor, row, line_chars(l))
+                        if let Some((from, to)) =
+                            sel_range(kind, anchor, cursor, row, line_chars(l))
                         {
                             overlay_reversed(l, from, to);
                         }
@@ -558,8 +541,14 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                 }
                 let wrapped = wrap_lines(&logical, wrap_w);
                 if ready {
-                    app.rendered.editor_cache =
-                        Some((editor_src.clone(), lang, line_count, visual, wrap_w, wrapped.clone()));
+                    app.rendered.editor_cache = Some((
+                        editor_src.clone(),
+                        lang,
+                        line_count,
+                        visual,
+                        wrap_w,
+                        wrapped.clone(),
+                    ));
                 }
                 wrapped
             }
@@ -626,7 +615,8 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                 }
                 let v = lay.view(&app.rendered, i);
                 if bordered {
-                    let vpad = if app.notebook.cells[i].cell_type == "code" { code_vpad } else { 0 };
+                    let vpad =
+                        if app.notebook.cells[i].cell_type == "code" { code_vpad } else { 0 };
                     let has_out = (v.win_rows > 0 || v.footer) as usize;
                     1 + 2 * vpad + v.src + has_out + v.win_rows + v.footer as usize + 1 + gap
                 } else {
@@ -723,6 +713,44 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     lay
 }
 
+/// End-of-line inline virtual text for warnings & errors on the active cell.
+fn append_inline_diag(
+    row: &mut Line<'static>,
+    wrap: &block::Wrapped,
+    row_idx: usize,
+    src_rows: usize,
+    diags: &[crate::app::Diagnostic],
+    max_w: usize,
+    theme: &UiTheme,
+) {
+    if diags.is_empty() || row_idx >= wrap.origin.len() {
+        return;
+    }
+    let line = wrap.origin[row_idx].line;
+    let is_last = row_idx + 1 >= src_rows || wrap.origin[row_idx + 1].line != line;
+    if !is_last {
+        return;
+    }
+    let mut matching = diags.iter().filter(|d| d.line == line);
+    let Some(first) = matching.next() else { return };
+    let extra = matching.count();
+    let (icon, style) = match first.severity {
+        crate::app::DiagSeverity::Error => ("■", Style::new().fg(theme.error)),
+        crate::app::DiagSeverity::Warning => {
+            ("▲", Style::new().fg(theme.warn).add_modifier(Modifier::DIM | Modifier::ITALIC))
+        }
+    };
+    let room = max_w.saturating_sub(row.width());
+    if room >= 8 {
+        let msg =
+            if extra > 0 { format!("{} (+{extra})", first.message) } else { first.message.clone() };
+        let shown = overlays::fit(&msg, room.saturating_sub(4));
+        row.spans.push(Span::styled(format!("  {icon} {shown}"), style));
+    } else if room >= 3 {
+        row.spans.push(Span::styled(format!(" {icon}"), style));
+    }
+}
+
 /// The visible rows and their images; returns what each row belongs to
 /// (mouse hits).
 fn paint_cells(
@@ -740,6 +768,7 @@ fn paint_cells(
     use crate::app::{Hit, HitKind};
     let body = lay.body;
     let height = body.height as usize;
+    let active_diags = app.cell_diagnostics(app.selected);
     let marked = app.sel_range(); // selected cell, or the whole `V` selection
     let pick = |ci: usize| match (marked.contains(&ci), app.visual.is_some()) {
         (false, _) => Pick::Off,
@@ -816,8 +845,21 @@ fn paint_cells(
                 };
                 let mut row = wrap.rows[b].clone();
                 if cell.cell_type == "code" {
-                    let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                    let active_line =
+                        editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
                     prepend_line_number(&mut row, o, ln_w, active_line, theme);
+                    if ci == app.selected {
+                        let src_rows = if editing { wrap.rows.len() } else { block.src_rows() };
+                        append_inline_diag(
+                            &mut row,
+                            wrap,
+                            b,
+                            src_rows,
+                            &active_diags,
+                            inner_w,
+                            theme,
+                        );
+                    }
                 }
                 (wrap_card_row(dim_if_inactive(row, pick(ci)), inner_w, pad, vbar, bstyle), kind)
             } else if has_out && local == div_row {
@@ -826,18 +868,14 @@ fn paint_cells(
                         body.width,
                         app.border_type,
                         bstyle,
-                        Style::new().fg(theme.muted),
+                        Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
                     ),
                     HitKind::Output,
                 )
             } else if local < foot_row {
                 let out_row = v.win_start + (local - out_start);
-                let out_line = block
-                    .wrap
-                    .rows
-                    .get(block.src_rows() + out_row)
-                    .cloned()
-                    .unwrap_or_default();
+                let out_line =
+                    block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default();
                 (
                     wrap_card_row(dim_if_inactive(out_line, pick(ci)), inner_w, pad, vbar, bstyle),
                     HitKind::Output,
@@ -907,8 +945,22 @@ fn paint_cells(
                 };
                 let mut row = wrap.rows[b].clone();
                 if cell.cell_type == "code" {
-                    let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                    let active_line =
+                        editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
                     prepend_line_number(&mut row, o, ln_w, active_line, theme);
+                    if ci == app.selected {
+                        let src_rows = if editing { wrap.rows.len() } else { block.src_rows() };
+                        let max_w = (body.width as usize).saturating_sub(2);
+                        append_inline_diag(
+                            &mut row,
+                            wrap,
+                            b,
+                            src_rows,
+                            &active_diags,
+                            max_w,
+                            theme,
+                        );
+                    }
                 }
                 row = dim_if_inactive(row, pick(ci));
                 row.spans.insert(0, gutter_span(cell, pick(ci), theme));
@@ -919,7 +971,10 @@ fn paint_cells(
                 (
                     Line::from(vec![
                         Span::styled("├─", bstyle),
-                        Span::styled(label, Style::new().fg(theme.muted)),
+                        Span::styled(
+                            label,
+                            Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
+                        ),
                         Span::styled("─".repeat(fill), bstyle),
                     ]),
                     HitKind::Output,
@@ -927,12 +982,7 @@ fn paint_cells(
             } else if has_out && local < out_foot {
                 let out_row = v.win_start + (local - out_start);
                 let mut out_line = dim_if_inactive(
-                    block
-                        .wrap
-                        .rows
-                        .get(block.src_rows() + out_row)
-                        .cloned()
-                        .unwrap_or_default(),
+                    block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default(),
                     pick(ci),
                 );
                 out_line.spans.insert(0, Span::styled("│ ", bstyle));
@@ -1060,7 +1110,9 @@ fn paint_fullscreen_stacked(
     let marks_str: String =
         lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
 
-    let out_h = ((body.height as usize * 20) / 100).max(3).min(body.height.saturating_sub(3) as usize) as u16;
+    let out_h = ((body.height as usize * 20) / 100)
+        .max(3)
+        .min(body.height.saturating_sub(3) as usize) as u16;
     let [src_area, out_area] =
         Layout::vertical([Constraint::Min(3), Constraint::Length(out_h)]).areas(body);
 
@@ -1069,6 +1121,7 @@ fn paint_fullscreen_stacked(
     let s_rows = src_area.height.saturating_sub(2) as usize;
     let src_wrap = if editing { &lay.editor_wrap } else { &block.wrap };
     let src_len = if editing { lay.editor_wrap.rows.len() } else { block.src_rows() };
+    let active_diags = app.cell_diagnostics(ci);
     let src_scroll = if let Some((row, _)) = lay.editor_cursor {
         if s_rows > 0 && row >= s_rows { row + 1 - s_rows } else { 0 }
     } else {
@@ -1101,8 +1154,18 @@ fn paint_fullscreen_stacked(
             hit.push(Hit { cell: ci, kind });
             let mut row = src_wrap.rows[idx].clone();
             if cell.cell_type == "code" {
-                let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                let active_line =
+                    editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
                 prepend_line_number(&mut row, o, lay.ln_w as usize, active_line, theme);
+                append_inline_diag(
+                    &mut row,
+                    src_wrap,
+                    idx,
+                    src_len,
+                    &active_diags,
+                    s_inner_w,
+                    theme,
+                );
             }
             s_lines.push(wrap_card_row(row, s_inner_w, pad, vbar, bstyle));
         } else {
@@ -1129,7 +1192,11 @@ fn paint_fullscreen_stacked(
     let out_title = if block.collapsed {
         format!(" output ({out_len} hidden) ")
     } else if out_len > o_rows && o_rows > 0 {
-        format!(" output {}–{} of {out_len} · [ ] scrolls ", out_scroll + 1, (out_scroll + o_rows).min(out_len))
+        format!(
+            " output {}–{} of {out_len} · [ ] scrolls ",
+            out_scroll + 1,
+            (out_scroll + o_rows).min(out_len)
+        )
     } else {
         " output ".to_string()
     };
@@ -1137,7 +1204,7 @@ fn paint_fullscreen_stacked(
     let mut o_lines = Vec::with_capacity(out_area.height as usize);
     o_lines.push(Line::from(vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
-        Span::styled(out_title, Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(out_title, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
         Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
     ]));
     for r in 0..o_rows {
@@ -1164,12 +1231,8 @@ fn paint_fullscreen_stacked(
     // Output images in bottom 20% pane
     let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_) | Overlay::ImagePopup(_)));
     if !zoomed && !block.collapsed && o_rows > 0 {
-        let img_area = Rect {
-            x: out_area.x,
-            y: out_area.y + 1,
-            width: out_area.width,
-            height: o_rows as u16,
-        };
+        let img_area =
+            Rect { x: out_area.x, y: out_area.y + 1, width: out_area.width, height: o_rows as u16 };
         for img in &block.images {
             if img.line < block.src_lines {
                 continue;
@@ -1222,6 +1285,7 @@ fn paint_split_cell(
     let l_rows = left.height.saturating_sub(2) as usize;
     let src_wrap = if editing { &lay.editor_wrap } else { &block.wrap };
     let src_len = if editing { lay.editor_wrap.rows.len() } else { block.src_rows() };
+    let active_diags = app.cell_diagnostics(ci);
     let mut l_lines = Vec::with_capacity(left.height as usize);
     l_lines.push(card_top_line(
         cell,
@@ -1249,8 +1313,18 @@ fn paint_split_cell(
             hit.push(Hit { cell: ci, kind });
             let mut row = src_wrap.rows[idx].clone();
             if cell.cell_type == "code" {
-                let active_line = editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
+                let active_line =
+                    editing.then(|| app.editor.as_ref().map(|e| e.cursor().0)).flatten();
                 prepend_line_number(&mut row, o, lay.ln_w as usize, active_line, theme);
+                append_inline_diag(
+                    &mut row,
+                    src_wrap,
+                    idx,
+                    src_len,
+                    &active_diags,
+                    l_inner_w,
+                    theme,
+                );
             }
             l_lines.push(wrap_card_row(row, l_inner_w, pad, vbar, bstyle));
         } else {
@@ -1285,7 +1359,7 @@ fn paint_split_cell(
     let mut r_lines = Vec::with_capacity(right.height as usize);
     r_lines.push(Line::from(vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
-        Span::styled(out_title, Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)),
+        Span::styled(out_title, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
         Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
     ]));
     for r in 0..r_rows {
@@ -1311,12 +1385,8 @@ fn paint_split_cell(
     // Output images in right pane
     let zoomed = matches!(app.overlay, Some(Overlay::Zoom(_) | Overlay::ImagePopup(_)));
     if !zoomed && !block.collapsed && r_rows > 0 {
-        let out_area = Rect {
-            x: right.x,
-            y: right.y + 1,
-            width: right.width,
-            height: r_rows as u16,
-        };
+        let out_area =
+            Rect { x: right.x, y: right.y + 1, width: right.width, height: r_rows as u16 };
         for img in &block.images {
             if img.line < block.src_lines {
                 continue;
@@ -1457,11 +1527,7 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     } else if app.status_bar == crate::config::StatusBarMode::Minimal {
         Line::from(vec![
             Span::styled(mode_label, badge),
-            Span::raw(format!(
-                " {}/{}{fs_tag} ",
-                app.selected + 1,
-                app.notebook.cells.len()
-            )),
+            Span::raw(format!(" {}/{}{fs_tag} ", app.selected + 1, app.notebook.cells.len())),
             kernel_state,
             Span::raw(format!("  {tail}")),
         ])
@@ -1503,8 +1569,8 @@ fn paint_overlays(
         let (start, end) = c.span();
         let typed: String =
             lay.editor_src.chars().skip(start).take(end.saturating_sub(start)).collect();
-        let typed_w = typed.trim_start_matches('.').width() as u16;
-        draw_completion(frame, c, at, typed_w, body, &panel);
+        let query = typed.trim_start_matches('.');
+        draw_completion(frame, c, at, query, body, &panel, theme);
     }
     // signature help: under the line, or above it while completion has the
     // space below (nvim-style)
@@ -1514,7 +1580,10 @@ fn paint_overlays(
     {
         let completion_below = app.completion.as_ref().is_some_and(|c| {
             let shown = c.items.len().min(COMPLETION_ROWS);
-            shown > 0 && (body.y + body.height).saturating_sub(at.1 + 1) as usize >= shown
+            let below = (body.y + body.height).saturating_sub(at.1 + 1) as usize;
+            let above = at.1.saturating_sub(body.y) as usize;
+            let put_below = below >= shown + 2 || below >= above;
+            !c.items.is_empty() && put_below && below.saturating_sub(2).min(shown) > 0
         });
         // the callee's column, when it is on the cursor's line
         let (row, col) = editor.cursor();
@@ -1527,7 +1596,7 @@ fn paint_overlays(
         } else {
             0
         };
-        draw_signature(frame, sig, at, back, completion_below, body, &panel);
+        draw_signature(frame, sig, at, back, completion_below, body, &panel, theme);
     }
     match &mut app.overlay {
         Some(Overlay::Help(help)) => draw_help(frame, help, theme),
@@ -1573,6 +1642,15 @@ fn paint_overlays(
     }
     if let Some(pick) = &app.kernel_pick {
         draw_kernels(frame, pick, theme);
+    }
+    if app.pending.is_some()
+        && app.overlay.is_none()
+        && app.prompt.is_none()
+        && app.confirm.is_none()
+        && app.stdin_req.is_none()
+        && app.kernel_pick.is_none()
+    {
+        draw_prefix_hint(frame, app, body, theme);
     }
 }
 

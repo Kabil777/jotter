@@ -41,6 +41,24 @@ pub enum UiThemePreset {
     MinimalLight,
 }
 
+impl UiThemePreset {
+    /// Map a unified `theme` name to its matching UI chrome preset.
+    pub fn from_theme_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "catppuccin-mocha" | "catppuccin" | "catppuccin mocha" => Self::CatppuccinMocha,
+            "tokyo-night" | "tokyonight" => Self::TokyoNight,
+            "gruvbox-dark" | "gruvbox" => Self::GruvboxDark,
+            "nord" => Self::Nord,
+            "minimal-dark" => Self::MinimalDark,
+            "minimal-light" | "inspiredgithub" | "gruvbox-light" | "catppuccin-latte" => {
+                Self::MinimalLight
+            }
+            n if n.contains("light") => Self::MinimalLight,
+            _ => Self::Auto,
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum CellStyle {
@@ -70,6 +88,14 @@ pub enum StatusBarMode {
 pub enum FullscreenLayout {
     Stacked,
     Split,
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum PrefixHint {
+    BottomRight,
+    BottomLeft,
+    Off,
 }
 
 /// Optional per-token color overrides under `[ui.colors]`. Values can be
@@ -120,6 +146,8 @@ pub struct UiConfig {
     pub fixed_output_window: bool,
     /// Render inline and output images (toggle live with `gi` or `:images`).
     pub render_images: bool,
+    /// Record captured output images as `image[1, 2]` placeholders and view them in a popup (toggle live with `gp` or `:imagepopup`).
+    pub image_popup: bool,
     /// Automatically center the focused cell in the viewport when navigating.
     pub center_focused_cell: bool,
     /// Status bar density: `"full"`, `"minimal"`, or `"hidden"`.
@@ -132,6 +160,8 @@ pub struct UiConfig {
     pub output_wrap: bool,
     /// Horizontal outer margin (columns on each side) for minimalist/zen framing (`0` = full width).
     pub zen_margins: u16,
+    /// Where to show the which-key style hint menu when a prefix key (`<leader>`, `g`, `z`, `d`, `y`, `m`, `'`, `` ` ``) is pressed: `"bottom-right"`, `"bottom-left"`, or `"off"`.
+    pub prefix_hint: PrefixHint,
     /// Per-token color overrides (`[ui.colors]`).
     pub colors: UiColors,
 }
@@ -144,17 +174,19 @@ impl Default for UiConfig {
             cell_padding: 1,
             cell_vpadding: 1,
             cell_gap: 0,
-            show_line_numbers: false,
+            show_line_numbers: true,
             show_execution_time: true,
             show_marks_sidebar: true,
             fixed_output_window: true,
             render_images: true,
+            image_popup: false,
             center_focused_cell: true,
             status_bar: StatusBarMode::Full,
             fullscreen_layout: FullscreenLayout::Stacked,
             fullscreen_on_edit: false,
             output_wrap: true,
             zen_margins: 0,
+            prefix_hint: PrefixHint::BottomRight,
             colors: UiColors::default(),
         }
     }
@@ -196,12 +228,14 @@ pub struct Config {
     /// go to `~/.local/state/jotter/autosave/`, never next to the notebook; see [data
     /// safety](/jotter/guides/data-safety/#autosave-and-recovery). Values below 1 count as 1.
     pub autosave_secs: u64,
-    /// The syntax-highlighting theme for code cells and fenced code in markdown. One of
-    /// `base16-ocean.dark`, `base16-ocean.light`, `base16-eighties.dark`, `base16-mocha.dark`,
-    /// `InspiredGitHub`, `Solarized (dark)` or `Solarized (light)`.
+    /// Theme for both code/editor syntax highlighting and UI chrome (borders, status bar, overlays).
+    /// Supports presets (`"gruvbox-dark"`, `"catppuccin-mocha"`, `"tokyo-night"`, `"nord"`,
+    /// `"minimal-dark"`, `"minimal-light"`), and syntax themes (`"base16-ocean.dark"`,
+    /// `"base16-ocean.light"`, `"base16-eighties.dark"`, `"base16-mocha.dark"`, `"InspiredGitHub"`,
+    /// `"Solarized (dark)"`, `"Solarized (light)"`, `"gruvbox-light"`, `"dracula"`).
     ///
-    /// On a light terminal background, use `base16-ocean.light`, `InspiredGitHub` or `Solarized
-    /// (light)`. See them all in the [theme gallery](/jotter/reference/themes/).
+    /// On a light terminal background, use `minimal-light`, `base16-ocean.light`, `InspiredGitHub`
+    /// or `Solarized (light)`. See them all in the [theme gallery](/jotter/reference/themes/).
     pub theme: String,
     /// The cell editor. `"auto"`, the default, uses an embedded Neovim with your config and
     /// plugins when `nvim` is on your `PATH`, and jOtter's own vim-style editor otherwise.
@@ -247,10 +281,9 @@ pub struct Config {
     /// Format every code cell with `formatter` each time you save with `w`, `W` or `:w`. Autosaves
     /// don't format.
     pub format_on_save: bool,
-    /// UI color preset for borders, status bar, and overlays. One of `"auto"`,
-    /// `"catppuccin-mocha"`, `"tokyo-night"`, `"gruvbox-dark"`, `"nord"`,
-    /// `"minimal-dark"`, or `"minimal-light"`.
-    pub ui_theme: UiThemePreset,
+    /// Leader prefix key in notebook mode, like Neovim's `mapleader`: `" "` (Space, default),
+    /// `"\\"`, `","`, `";"`, or `"none"` to disable.
+    pub leader: String,
     /// UI layout, border, and mode configuration (`[ui]` and `[ui.colors]`).
     pub ui: UiConfig,
 }
@@ -273,9 +306,37 @@ impl Default for Config {
             recolor_plots: true,
             formatter: "ruff format -".into(),
             format_on_save: false,
-            ui_theme: UiThemePreset::Auto,
+            leader: " ".into(),
             ui: UiConfig::default(),
         }
+    }
+}
+
+impl Config {
+    /// Parse `leader` string into its trigger character (`None` disables leader).
+    pub fn parse_leader(s: &str) -> Option<char> {
+        let lower = s.trim().to_ascii_lowercase();
+        if s == " " || lower == "space" || lower == "<space>" {
+            return Some(' ');
+        }
+        if lower.is_empty() || lower == "none" || lower == "off" {
+            return None;
+        }
+        let mut chars = s.chars();
+        let ch = chars.next()?;
+        chars.next().is_none().then_some(ch)
+    }
+
+    pub fn leader_char(&self) -> Option<char> {
+        Self::parse_leader(&self.leader)
+    }
+
+    pub fn leader_label(c: char) -> String {
+        if c == ' ' { "Space".into() } else { c.to_string() }
+    }
+
+    pub fn ui_theme(&self) -> UiThemePreset {
+        UiThemePreset::from_theme_name(&self.theme)
     }
 }
 
@@ -361,12 +422,14 @@ mod tests {
     fn ui_config_and_theme_parse_with_unknown_field_checks() {
         let c: Config = toml::from_str(
             r##"
-            ui_theme = "tokyo-night"
+            theme = "tokyo-night"
             [ui]
             cell_style = "gutter"
             border_type = "plain"
             status_bar = "minimal"
             fullscreen_layout = "split"
+            image_popup = true
+            prefix_hint = "bottom-left"
             zen_margins = 4
             [ui.colors]
             accent = "#7aa2f7"
@@ -374,14 +437,39 @@ mod tests {
             "##,
         )
         .unwrap();
-        assert_eq!(c.ui_theme, UiThemePreset::TokyoNight);
+        assert_eq!(c.theme, "tokyo-night");
+        assert_eq!(c.ui_theme(), UiThemePreset::TokyoNight);
         assert_eq!(c.ui.cell_style, CellStyle::Gutter);
         assert_eq!(c.ui.border_type, BorderStyle::Plain);
         assert_eq!(c.ui.status_bar, StatusBarMode::Minimal);
         assert_eq!(c.ui.fullscreen_layout, FullscreenLayout::Split);
+        assert!(c.ui.image_popup);
+        assert_eq!(c.ui.prefix_hint, PrefixHint::BottomLeft);
         assert_eq!(c.ui.zen_margins, 4);
         assert_eq!(c.ui.colors.accent.as_deref(), Some("#7aa2f7"));
         assert!(toml::from_str::<Config>("[ui]\nbad_key = 1").is_err());
         assert!(toml::from_str::<Config>("[ui.colors]\nbad_color = \"red\"").is_err());
+    }
+
+    #[test]
+    fn leader_and_prefix_hint_defaults_and_parsing() {
+        let def = Config::default();
+        assert_eq!(def.leader, " ");
+        assert_eq!(def.leader_char(), Some(' '));
+        assert_eq!(def.ui.prefix_hint, PrefixHint::BottomRight);
+        assert_eq!(Config::leader_label(' '), "Space");
+        assert_eq!(Config::leader_label('\\'), "\\");
+
+        let bs: Config = toml::from_str(r#"leader = "\\""#).unwrap();
+        assert_eq!(bs.leader_char(), Some('\\'));
+
+        let sp: Config = toml::from_str(r#"leader = "space""#).unwrap();
+        assert_eq!(sp.leader_char(), Some(' '));
+
+        let none: Config = toml::from_str(r#"leader = "none""#).unwrap();
+        assert_eq!(none.leader_char(), None);
+
+        let off: Config = toml::from_str("[ui]\nprefix_hint = \"off\"").unwrap();
+        assert_eq!(off.ui.prefix_hint, PrefixHint::Off);
     }
 }
