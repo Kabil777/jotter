@@ -1849,11 +1849,19 @@ fn streaming_output_reuses_unchanged_images_and_shows_loaders() {
 
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 18)).unwrap();
     term.draw(|f| draw(f, &mut app)).unwrap();
-    let card_screen = buffer_rows(&term).join("\n");
+    let card_rows = buffer_rows(&term);
+    let card_screen = card_rows.join("\n");
     assert!(
         card_screen.contains("running") && card_screen.contains("waiting for output"),
         "{card_screen}"
     );
+    let top_row = card_rows.iter().find(|r| r.contains("In [")).unwrap();
+    assert!(top_row.contains("running"), "expected running badge in top header: {top_row}");
+    let out_div = card_rows.iter().position(|r| r.contains("output")).unwrap();
+    assert!(!card_rows[out_div].contains("running"), "{}", card_rows[out_div]);
+    // fixed_output_window keeps max_output_rows (5) between divider and bottom border.
+    let bot_row = card_rows.iter().rposition(|r| r.contains('╰')).unwrap();
+    assert_eq!(bot_row - out_div - 1, crate::config::Config::default().max_output_rows);
 
     app.on_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('O'),

@@ -1,6 +1,6 @@
 ---
 title: "Completion and docs"
-description: "Tab completion from the kernel and Shift+Tab documentation, in both editors."
+description: "Kernel completion (Ctrl+Space and auto-triggers in calls) and Shift+Tab documentation, in both editors."
 ---
 
 import { Aside, Steps, Tabs, TabItem } from '@astrojs/starlight/components';
@@ -12,7 +12,13 @@ jOtter asks the kernel for completions and documentation, like JupyterLab. Both 
 
 ## Completion
 
-In insert mode, completion opens automatically after `.` (turn that off with [`complete_on_dot`](/jotter/reference/configuration/#complete_on_dot)) or after typing 2+ identifier characters in Python code cells when a kernel is running. Press <kbd>Tab</kbd> anytime after a name to request completion explicitly; <kbd>Tab</kbd> at the start of a line, or after a space, indents as usual.
+In insert mode, completion opens automatically in Python code cells when a kernel is running:
+
+- After `.` (turn off with [`complete_on_dot`](/jotter/reference/configuration/#complete_on_dot))
+- After typing 2+ identifier characters
+- Inside function/method call parentheses (`(` on open, `,`, `, `, `=`, or 1+ identifier characters)
+
+Press <kbd>Ctrl</kbd>+<kbd>Space</kbd> anytime in insert mode to request completion explicitly (configurable via [`complete_key`](/jotter/reference/configuration/#complete_key), e.g. `"ctrl+space"`, `"tab"`, or `"ctrl+k"`). With the default `"ctrl+space"` binding, <kbd>Tab</kbd> inserts normal indentation when the popup is closed and cycles candidates once the popup is open.
 
 The bordered popup fuzzy-matches and ranks candidates as you type (prefix matches first, then substrings and subsequences), highlights matched characters, and shows kind icons (`Function`, `Module`, `Text`, `Snippet`, …) and signatures when available.
 

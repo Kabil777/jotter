@@ -271,9 +271,15 @@ pub struct Config {
     /// completer and asks Jedi only when the fast one finds nothing; see
     /// [completion](/jotter/guides/completion/#where-completions-come-from-python).
     pub jedi: bool,
-    /// Open completion automatically when you type `.` after a name. When `false`, completion
-    /// opens only with `Tab`.
+    /// Open completion automatically when you type `.` after a name or inside a function call.
+    /// When `false`, completion opens only with `complete_key`.
     pub complete_on_dot: bool,
+    /// Key that triggers completion manually in insert mode: `"ctrl+space"` (default), `"tab"`,
+    /// `"ctrl+<char>"`, `"alt+<char>"`, or `"none"` to disable manual triggering.
+    ///
+    /// Note: when `"ctrl+space"` (the default) or another non-`Tab` binding is used, `Tab`
+    /// inserts indentation when the menu is closed and still cycles candidates once open.
+    pub complete_key: String,
     /// Show the signature of the function you are calling, in a popup under the line, with the
     /// argument you are typing highlighted. It opens when you type `(` after a name and follows
     /// the cursor through the call. The kernel only knows functions that exist, so a function from
@@ -319,6 +325,7 @@ impl Default for Config {
             nvim_user_config: true,
             jedi: false,
             complete_on_dot: true,
+            complete_key: "ctrl+space".into(),
             signature_help: true,
             recolor_plots: true,
             formatter: "ruff format -".into(),
@@ -346,6 +353,40 @@ impl Config {
 
     pub fn leader_char(&self) -> Option<char> {
         Self::parse_leader(&self.leader)
+    }
+
+    /// True if `key` matches the configured manual completion shortcut (`complete_key`).
+    pub fn matches_complete_key(&self, key: crossterm::event::KeyEvent) -> bool {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let raw = self.complete_key.trim().to_ascii_lowercase();
+        let norm = raw.trim_start_matches('<').trim_end_matches('>');
+        if norm.is_empty() || norm == "none" || norm == "off" {
+            return false;
+        }
+        if norm == "ctrl+space" || norm == "c-space" || norm == "ctrl-space" {
+            return matches!(key.code, KeyCode::Char(' ') | KeyCode::Char('\0'))
+                && key.modifiers == KeyModifiers::CONTROL;
+        }
+        if norm == "tab" {
+            return key.code == KeyCode::Tab && key.modifiers == KeyModifiers::NONE;
+        }
+        if let Some(rest) = norm
+            .strip_prefix("ctrl+")
+            .or_else(|| norm.strip_prefix("c-"))
+            .or_else(|| norm.strip_prefix("ctrl-"))
+            && let Some(ch) = single_char(rest)
+        {
+            return key.code == KeyCode::Char(ch) && key.modifiers == KeyModifiers::CONTROL;
+        }
+        if let Some(rest) = norm
+            .strip_prefix("alt+")
+            .or_else(|| norm.strip_prefix("a-"))
+            .or_else(|| norm.strip_prefix("alt-"))
+            && let Some(ch) = single_char(rest)
+        {
+            return key.code == KeyCode::Char(ch) && key.modifiers == KeyModifiers::ALT;
+        }
+        false
     }
 
     pub fn leader_label(c: char) -> String {
@@ -396,6 +437,12 @@ pub fn init() -> Option<String> {
         }
         Err(e) => Some(format!("config ignored ({}): {e}", path.display())),
     }
+}
+
+fn single_char(s: &str) -> Option<char> {
+    let mut chars = s.chars();
+    let ch = chars.next()?;
+    chars.next().is_none().then_some(ch)
 }
 
 #[cfg(test)]
@@ -488,5 +535,30 @@ mod tests {
 
         let off: Config = toml::from_str("[ui]\nprefix_hint = \"off\"").unwrap();
         assert_eq!(off.ui.prefix_hint, PrefixHint::Off);
+    }
+
+    #[test]
+    fn complete_key_defaults_and_matching() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let def = Config::default();
+        assert_eq!(def.complete_key, "ctrl+space");
+        assert!(def.matches_complete_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL)));
+        assert!(
+            def.matches_complete_key(KeyEvent::new(KeyCode::Char('\0'), KeyModifiers::CONTROL))
+        );
+        assert!(!def.matches_complete_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+
+        let tab_cfg: Config = toml::from_str(r#"complete_key = "tab""#).unwrap();
+        assert!(tab_cfg.matches_complete_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+
+        let ctrl_n: Config = toml::from_str(r#"complete_key = "ctrl+k""#).unwrap();
+        assert!(
+            ctrl_n.matches_complete_key(KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL))
+        );
+
+        let none: Config = toml::from_str(r#"complete_key = "none""#).unwrap();
+        assert!(
+            !none.matches_complete_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL))
+        );
     }
 }

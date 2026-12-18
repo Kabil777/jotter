@@ -885,7 +885,7 @@ pub const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "Inside the editor",
         &[
-            ("Tab", "complete (auto on `.` or 2+ chars)"),
+            ("Ctrl+Space", "complete (auto `.`, `(`, `,`, `=`)"),
             ("Shift+Tab", "docs for the name under the cursor"),
             ("Tab Shift+Tab", "completion: next / prev (also ↓ ↑)"),
             ("Enter", "completion: accept"),

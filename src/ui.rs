@@ -182,6 +182,7 @@ fn card_top_line(
     cell: &Cell,
     pick: Pick,
     run: Option<bool>,
+    spin: &str,
     editing: bool,
     elapsed: Option<std::time::Duration>,
     marks: String,
@@ -213,9 +214,17 @@ fn card_top_line(
     {
         spans.push(Span::styled(format!(" · {}", fmt_duration(d)), Style::new().fg(theme.muted)));
     }
+    let badge = run_corner_badge(run, spin, theme);
+    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
     let used: usize = spans.iter().map(Span::width).sum();
-    let fill = (width as usize).saturating_sub(used + 2);
-    spans.push(Span::styled(format!(" {}{tr}", h.to_string().repeat(fill)), bstyle));
+    let fill = (width as usize).saturating_sub(used + 2 + badge_w);
+    if let Some((text, style)) = badge {
+        spans.push(Span::styled(format!(" {}", h.to_string().repeat(fill)), bstyle));
+        spans.push(Span::styled(text, style));
+        spans.push(Span::styled(format!("{h}{tr}"), bstyle));
+    } else {
+        spans.push(Span::styled(format!(" {}{tr}", h.to_string().repeat(fill)), bstyle));
+    }
     Line::from(spans)
 }
 
@@ -229,25 +238,36 @@ fn spinner_char(app: &App) -> &'static str {
     SPINNER[(app.rendered.frame as usize) % SPINNER.len()]
 }
 
+fn run_corner_badge(run: Option<bool>, spin: &str, theme: &UiTheme) -> Option<(String, Style)> {
+    run.map(|started| {
+        let label = if started { format!(" {spin} running ") } else { format!(" {spin} queued ") };
+        (label, Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD))
+    })
+}
+
+fn loading_rows_for(running: bool, collapsed: bool, v: &CellView) -> usize {
+    if running && !collapsed && v.win_rows == 0 && !v.footer {
+        if crate::config::get().ui.fixed_output_window { max_output_rows().max(1) } else { 1 }
+    } else {
+        0
+    }
+}
+
 fn card_divider_line(
     width: u16,
     border_type: crate::config::BorderStyle,
     bstyle: Style,
     label_style: Style,
-    run_badge: Option<(String, Style)>,
 ) -> Line<'static> {
     let (_, _, _, _, h, _, lj, rj) = border_chars(border_type);
     let label = " output ";
-    let badge_w = run_badge.as_ref().map_or(0, |(s, _)| s.width());
-    let used = 2 + label.len() + badge_w + 1;
+    let used = 2 + label.len() + 1;
     let fill = (width as usize).saturating_sub(used);
-    let mut spans =
-        vec![Span::styled(format!("{lj}{h}"), bstyle), Span::styled(label, label_style)];
-    if let Some((badge, style)) = run_badge {
-        spans.push(Span::styled(badge, style));
-    }
-    spans.push(Span::styled(format!("{}{rj}", h.to_string().repeat(fill)), bstyle));
-    Line::from(spans)
+    Line::from(vec![
+        Span::styled(format!("{lj}{h}"), bstyle),
+        Span::styled(label, label_style),
+        Span::styled(format!("{}{rj}", h.to_string().repeat(fill)), bstyle),
+    ])
 }
 
 fn card_bottom_line(
@@ -328,6 +348,7 @@ fn header_line(
     cell: &Cell,
     pick: Pick,
     run: Option<bool>,
+    spin: &str,
     editing: bool,
     elapsed: Option<std::time::Duration>,
     marks: String,
@@ -371,9 +392,17 @@ fn header_line(
     {
         spans.push(Span::styled(format!(" · {}", fmt_duration(d)), Style::new().fg(theme.muted)));
     }
+    let badge = run_corner_badge(run, spin, theme);
+    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
     let used: usize = spans.iter().map(Span::width).sum();
-    let fill = (width as usize).saturating_sub(used + 1);
-    spans.push(Span::styled(format!(" {}", "─".repeat(fill)), rule));
+    let fill = (width as usize).saturating_sub(used + 1 + badge_w);
+    if let Some((text, style)) = badge {
+        spans.push(Span::styled(format!(" {}", "─".repeat(fill)), rule));
+        spans.push(Span::styled(text, style));
+        spans.push(Span::styled("─", rule));
+    } else {
+        spans.push(Span::styled(format!(" {}", "─".repeat(fill)), rule));
+    }
     Line::from(spans)
 }
 
@@ -645,11 +674,10 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                     return 0;
                 }
                 let v = lay.view(&app.rendered, i);
-                let loading_row = usize::from(
-                    cell_run_state(app, i).is_some()
-                        && !app.rendered.blocks[i].collapsed
-                        && v.win_rows == 0
-                        && !v.footer,
+                let loading_row = loading_rows_for(
+                    cell_run_state(app, i).is_some(),
+                    app.rendered.blocks[i].collapsed,
+                    &v,
                 );
                 if bordered {
                     let vpad =
@@ -844,13 +872,7 @@ fn paint_cells(
         let local = a - lay.starts[ci];
         let run = cell_run_state(app, ci);
         let spin = spinner_char(app);
-        let run_badge = run.map(|started| {
-            let label =
-                if started { format!("{spin} running ") } else { format!("{spin} queued ") };
-            (label, Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD))
-        });
-        let loading_row =
-            usize::from(run.is_some() && !block.collapsed && v.win_rows == 0 && !v.footer);
+        let loading_row = loading_rows_for(run.is_some(), block.collapsed, &v);
         let marks_str: String =
             lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
         let (line, kind) = if bordered {
@@ -869,6 +891,7 @@ fn paint_cells(
                         cell,
                         pick(ci),
                         run,
+                        spin,
                         editing,
                         block.elapsed,
                         marks_str,
@@ -917,16 +940,19 @@ fn paint_cells(
                         app.border_type,
                         bstyle,
                         Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
-                        run_badge,
                     ),
                     HitKind::Output,
                 )
             } else if local < foot_row {
                 let out_line = if loading_row > 0 && v.win_rows == 0 {
-                    Line::styled(
-                        format!("{spin} waiting for output…"),
-                        Style::new().fg(theme.muted),
-                    )
+                    if local - out_start == loading_row / 2 {
+                        Line::styled(
+                            format!("{spin} waiting for output…"),
+                            Style::new().fg(theme.muted),
+                        )
+                    } else {
+                        Line::raw("")
+                    }
                 } else {
                     let out_row = v.win_start + (local - out_start);
                     block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default()
@@ -978,6 +1004,7 @@ fn paint_cells(
                         cell,
                         pick(ci),
                         run,
+                        spin,
                         editing,
                         block.elapsed,
                         marks_str,
@@ -1022,23 +1049,28 @@ fn paint_cells(
                 (row, kind)
             } else if has_out && local == out_div {
                 let label = " output ";
-                let badge_w = run_badge.as_ref().map_or(0, |(s, _)| s.width());
-                let fill = (body.width as usize).saturating_sub(2 + label.len() + badge_w);
-                let mut spans = vec![
-                    Span::styled("├─", bstyle),
-                    Span::styled(label, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
-                ];
-                if let Some((badge, style)) = run_badge {
-                    spans.push(Span::styled(badge, style));
-                }
-                spans.push(Span::styled("─".repeat(fill), bstyle));
-                (Line::from(spans), HitKind::Output)
+                let fill = (body.width as usize).saturating_sub(2 + label.len());
+                (
+                    Line::from(vec![
+                        Span::styled("├─", bstyle),
+                        Span::styled(
+                            label,
+                            Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled("─".repeat(fill), bstyle),
+                    ]),
+                    HitKind::Output,
+                )
             } else if has_out && local < out_foot {
                 let mut out_line = if loading_row > 0 && v.win_rows == 0 {
-                    Line::styled(
-                        format!("{spin} waiting for output…"),
-                        Style::new().fg(theme.muted),
-                    )
+                    if local - out_start == loading_row / 2 {
+                        Line::styled(
+                            format!("{spin} waiting for output…"),
+                            Style::new().fg(theme.muted),
+                        )
+                    } else {
+                        Line::raw("")
+                    }
                 } else {
                     let out_row = v.win_start + (local - out_start);
                     dim_if_inactive(
@@ -1193,11 +1225,13 @@ fn paint_fullscreen_stacked(
     } else {
         app.view.scroll.min(src_len.saturating_sub(s_rows))
     };
+    let spin = spinner_char(app);
     let mut s_lines = Vec::with_capacity(src_area.height as usize);
     s_lines.push(card_top_line(
         cell,
         Pick::Selected,
         run,
+        spin,
         editing,
         block.elapsed,
         marks_str,
@@ -1255,12 +1289,6 @@ fn paint_fullscreen_stacked(
     };
     let out_bstyle = Style::new().fg(theme.border);
     let (tl, tr, _, _, h, _, _, _) = border_chars(app.border_type);
-    let spin = spinner_char(app);
-    let run_str = match run {
-        Some(true) => format!("{spin} running "),
-        Some(false) => format!("{spin} queued "),
-        None => String::new(),
-    };
     let out_title = if block.collapsed {
         format!(" output ({out_len} hidden) ")
     } else if out_len > o_rows && o_rows > 0 {
@@ -1272,20 +1300,13 @@ fn paint_fullscreen_stacked(
     } else {
         " output ".to_string()
     };
-    let fill = (out_area.width as usize).saturating_sub(out_title.len() + run_str.width() + 3);
+    let fill = (out_area.width as usize).saturating_sub(out_title.len() + 3);
     let mut o_lines = Vec::with_capacity(out_area.height as usize);
-    let mut header_spans = vec![
+    o_lines.push(Line::from(vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
         Span::styled(out_title, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
-    ];
-    if !run_str.is_empty() {
-        header_spans.push(Span::styled(
-            run_str,
-            Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD),
-        ));
-    }
-    header_spans.push(Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle));
-    o_lines.push(Line::from(header_spans));
+        Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
+    ]));
     for r in 0..o_rows {
         let line = if block.collapsed && r == 0 && out_len > 0 {
             Line::styled(
@@ -1294,9 +1315,9 @@ fn paint_fullscreen_stacked(
             )
         } else if !block.collapsed && out_scroll + r < out_len {
             block.wrap.rows[block.src_rows() + out_scroll + r].clone()
-        } else if r == 0 && out_len == 0 && run.is_some() {
+        } else if r == o_rows / 2 && out_len == 0 && run.is_some() {
             Line::styled(format!("{spin} waiting for output…"), Style::new().fg(theme.muted))
-        } else if r == 0 && out_len == 0 {
+        } else if r == 0 && out_len == 0 && run.is_none() {
             Line::styled("(no output)", Style::new().fg(theme.muted))
         } else {
             Line::raw("")
@@ -1367,11 +1388,13 @@ fn paint_split_cell(
     let src_wrap = if editing { &lay.editor_wrap } else { &block.wrap };
     let src_len = if editing { lay.editor_wrap.rows.len() } else { block.src_rows() };
     let active_diags = app.cell_diagnostics(ci);
+    let spin = spinner_char(app);
     let mut l_lines = Vec::with_capacity(left.height as usize);
     l_lines.push(card_top_line(
         cell,
         Pick::Selected,
         run,
+        spin,
         editing,
         block.elapsed,
         marks_str,
@@ -1429,12 +1452,6 @@ fn paint_split_cell(
     };
     let out_bstyle = Style::new().fg(theme.border);
     let (tl, tr, _, _, h, _, _, _) = border_chars(app.border_type);
-    let spin = spinner_char(app);
-    let run_str = match run {
-        Some(true) => format!("{spin} running "),
-        Some(false) => format!("{spin} queued "),
-        None => String::new(),
-    };
     let out_title = if block.collapsed {
         format!(" output ({out_len} hidden) ")
     } else if out_len > r_rows && r_rows > 0 {
@@ -1442,20 +1459,13 @@ fn paint_split_cell(
     } else {
         " output ".to_string()
     };
-    let fill = (right.width as usize).saturating_sub(out_title.len() + run_str.width() + 3);
+    let fill = (right.width as usize).saturating_sub(out_title.len() + 3);
     let mut r_lines = Vec::with_capacity(right.height as usize);
-    let mut r_header = vec![
+    r_lines.push(Line::from(vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
         Span::styled(out_title, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
-    ];
-    if !run_str.is_empty() {
-        r_header.push(Span::styled(
-            run_str,
-            Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD),
-        ));
-    }
-    r_header.push(Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle));
-    r_lines.push(Line::from(r_header));
+        Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
+    ]));
     for r in 0..r_rows {
         let line = if block.collapsed && r == 0 && out_len > 0 {
             Line::styled(
@@ -1464,9 +1474,9 @@ fn paint_split_cell(
             )
         } else if !block.collapsed && out_scroll + r < out_len {
             out_wrapped[out_scroll + r].clone()
-        } else if r == 0 && out_len == 0 && run.is_some() {
+        } else if r == r_rows / 2 && out_len == 0 && run.is_some() {
             Line::styled(format!("{spin} waiting for output…"), Style::new().fg(theme.muted))
-        } else if r == 0 && out_len == 0 {
+        } else if r == 0 && out_len == 0 && run.is_none() {
             Line::styled("(no output)", Style::new().fg(theme.muted))
         } else {
             Line::raw("")
