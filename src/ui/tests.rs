@@ -1375,7 +1375,7 @@ fn output_menu_and_viewer_render_and_filter() {
         crate::app::OutputMenu { selected: 0, has_image: false, collapsed: false, out_lines: 3 };
     let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 14)).unwrap();
-    t.draw(|f| draw_output_menu(f, &menu, &theme)).unwrap();
+    t.draw(|f| draw_output_menu(f, &menu, None, "⠋", &theme)).unwrap();
     let menu_text = buffer_rows(&t).join("\n");
     assert!(menu_text.contains("output menu · 3 lines"));
     assert!(menu_text.contains("View output fullscreen"));
@@ -1777,4 +1777,103 @@ fn notify_toast_renders_top_right_and_status_aligns_with_theme() {
     let err_rows = buffer_rows(&terminal);
     assert!(err_rows[2].contains("Error"), "{}", err_rows[2]);
     assert!(err_rows[4].contains("permission denied"), "{}", err_rows[4]);
+}
+
+#[test]
+fn markdown_renders_data_uri_title_and_html_images() {
+    use ratatui_image::picker::Picker;
+
+    let dir = std::env::temp_dir().join(format!("jotter-md-img-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let img_path = dir.join("local shot.png");
+    std::fs::write(&img_path, base64::engine::general_purpose::STANDARD.decode(PNG).unwrap())
+        .unwrap();
+
+    let md = format!(
+        "![local](<local shot.png>)\n![titled](local%20shot.png \"cap\")\n<p align=\"center\"><img src=\"data:image/png;base64,{PNG}\" alt=\"inline\"/></p>\nBefore ![mid](local%20shot.png) after"
+    );
+    let cell =
+        Cell { cell_type: "markdown".into(), source: md, outputs: None, extra: Default::default() };
+    let nb = Notebook { cells: vec![cell], extra: Default::default(), header: None };
+    let rendered = Rendered::build(&nb, Some(Picker::halfblocks()), dir.clone());
+    let mut rendered = rendered;
+    rendered.width = 80;
+    let block = rendered.render_cell(&nb.cells[0], false, false);
+    assert_eq!(block.images.len(), 4, "all 4 markdown image variants should render");
+    assert!(block.images.iter().all(|im| im.proto.is_some()));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn streaming_output_reuses_unchanged_images_and_shows_loaders() {
+    use ratatui_image::picker::Picker;
+
+    let nb_json = serde_json::json!({
+        "cells": [{
+            "cell_type": "code",
+            "id": "c0",
+            "metadata": {},
+            "execution_count": 1,
+            "source": ["print(1)"],
+            "outputs": [{"output_type": "display_data", "metadata": {}, "data": {"image/png": PNG, "text/plain": "<Fig>"}}]
+        }],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let path = std::env::temp_dir().join(format!("jotter-stream-{}.ipynb", std::process::id()));
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, Some(Picker::halfblocks()), Default::default());
+    app.rendered.width = 80;
+    let first = app.rendered.render_cell(&app.notebook.cells[0], false, false);
+    assert_eq!(first.images.len(), 1);
+    app.rendered.blocks[0] = first;
+    app.rendered.blocks[0].rendered = true;
+    let key_before = app.rendered.blocks[0].images[0].key;
+    assert!(key_before.is_some());
+    // Set an explicit synthetic marker on the source line to confirm source is reused on stream updates.
+    app.rendered.blocks[0].lines[0] = Line::raw("cached-src-line");
+    app.notebook.cells[0].push_output(serde_json::json!({
+        "output_type": "stream", "name": "stdout", "text": ["tick\n"]
+    }));
+    app.rendered.rebuild_cell(0, &app.notebook.cells[0]);
+    assert_eq!(app.rendered.blocks[0].lines[0].to_string(), "cached-src-line");
+    assert_eq!(app.rendered.blocks[0].images[0].key, key_before);
+
+    // Running cell with empty output shows loader in card output, OutputMenu, and ImagePopup.
+    app.notebook.cells[0].outputs = Some(Vec::new());
+    app.rendered.rebuild_cell(0, &app.notebook.cells[0]);
+    app.exec.running.insert("req1".into(), 0);
+    app.exec.started.insert("req1".into(), std::time::Instant::now());
+
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 18)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let card_screen = buffer_rows(&term).join("\n");
+    assert!(
+        card_screen.contains("running") && card_screen.contains("waiting for output"),
+        "{card_screen}"
+    );
+
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('O'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let menu_screen = buffer_rows(&term).join("\n");
+    assert!(menu_screen.contains("running output"), "{menu_screen}");
+    app.overlay = None;
+
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('z'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    app.on_key(crossterm::event::KeyEvent::new(
+        crossterm::event::KeyCode::Char('p'),
+        crossterm::event::KeyModifiers::NONE,
+    ));
+    assert!(matches!(app.overlay, Some(crate::app::Overlay::ImagePopup(_))));
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let img_screen = buffer_rows(&term).join("\n");
+    assert!(img_screen.contains("Waiting for image output"), "{img_screen}");
 }

@@ -625,7 +625,13 @@ pub(super) fn draw_debug(frame: &mut Frame, text: &str, theme: &UiTheme) {
 }
 
 /// `O`: compact output action menu for the selected cell.
-pub(super) fn draw_output_menu(frame: &mut Frame, menu: &crate::app::OutputMenu, theme: &UiTheme) {
+pub(super) fn draw_output_menu(
+    frame: &mut Frame,
+    menu: &crate::app::OutputMenu,
+    running: Option<bool>,
+    spin: &str,
+    theme: &UiTheme,
+) {
     let toggle_label =
         if menu.collapsed { "Expand inline output" } else { "Collapse inline output" };
     let items: [(&str, &str, bool); 8] = [
@@ -633,35 +639,43 @@ pub(super) fn draw_output_menu(frame: &mut Frame, menu: &crate::app::OutputMenu,
         ("o", toggle_label, menu.out_lines > 0),
         ("Y", "Copy output text", menu.out_lines > 0),
         ("c", "Clear cell output", menu.out_lines > 0 || menu.has_image),
-        ("p", "View image popup", menu.has_image),
+        ("p", "View image popup", menu.has_image || running.is_some()),
         ("z", "Zoom image fullscreen", menu.has_image),
         ("s", "Save output to file", menu.out_lines > 0),
         ("i", "Save image to temp file", menu.has_image),
     ];
     let key_style = Style::new().fg(theme.mark).add_modifier(Modifier::BOLD);
     let dim = Style::new().fg(theme.muted);
-    let lines: Vec<Line> = items
-        .iter()
-        .enumerate()
-        .map(|(i, (k, label, enabled))| {
-            let mut line = if *enabled {
-                Line::from(vec![
-                    Span::styled(format!(" {k}  "), key_style),
-                    Span::raw((*label).to_string()),
-                ])
-            } else {
-                Line::from(vec![
-                    Span::styled(format!(" {k}  "), dim),
-                    Span::styled((*label).to_string(), dim),
-                ])
-            };
-            if i == menu.selected {
-                line = line.style(selected_row_style(theme));
-            }
-            line
-        })
-        .collect();
-    let title = format!("output menu · {} lines", menu.out_lines);
+    let mut lines: Vec<Line> = Vec::with_capacity(items.len() + 1);
+    if let Some(started) = running {
+        let state = if started { "running output" } else { "queued" };
+        lines.push(Line::styled(
+            format!(" {spin} {state}…"),
+            Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD),
+        ));
+    }
+    lines.extend(items.iter().enumerate().map(|(i, (k, label, enabled))| {
+        let mut line = if *enabled {
+            Line::from(vec![
+                Span::styled(format!(" {k}  "), key_style),
+                Span::raw((*label).to_string()),
+            ])
+        } else {
+            Line::from(vec![
+                Span::styled(format!(" {k}  "), dim),
+                Span::styled((*label).to_string(), dim),
+            ])
+        };
+        if i == menu.selected {
+            line = line.style(selected_row_style(theme));
+        }
+        line
+    }));
+    let title = match running {
+        Some(true) => format!("output menu · {spin} running · {} lines", menu.out_lines),
+        Some(false) => format!("output menu · {spin} queued · {} lines", menu.out_lines),
+        None => format!("output menu · {} lines", menu.out_lines),
+    };
     let hint = "j/k · Enter or shortcut · Esc closes";
     let width = lines
         .iter()
@@ -680,33 +694,65 @@ pub(super) fn draw_output_menu(frame: &mut Frame, menu: &crate::app::OutputMenu,
 pub(super) fn draw_image_popup(
     frame: &mut Frame,
     popup: &mut crate::app::ImagePopup,
+    running: Option<bool>,
+    spin: &str,
     rendered: &Rendered,
     theme: &UiTheme,
 ) {
     use ratatui_image::sliced::{SignedPosition, SlicedImage};
-    if popup.images.is_empty() {
-        return;
-    }
-    let idx = popup.selected.min(popup.images.len() - 1);
-    popup.selected = idx;
-    let count = popup.images.len();
     let area = frame.area();
     let w =
         ((area.width as u32 * 85) / 100).max(40).min(area.width.saturating_sub(2) as u32) as u16;
     let h =
         ((area.height as u32 * 85) / 100).max(12).min(area.height.saturating_sub(2) as u32) as u16;
     let panel = centered(area, w, h);
+
+    if popup.images.is_empty() {
+        let title = if running.is_some() {
+            format!("image preview · cell {} · {spin} loading", popup.cell + 1)
+        } else {
+            format!("image preview · cell {}", popup.cell + 1)
+        };
+        let inner = modal(frame, panel, &title, "Esc/q closes", theme);
+        if inner.width > 0 && inner.height > 0 {
+            let msg = if running.is_some() {
+                format!("{spin} Waiting for image output…")
+            } else {
+                "(no image output)".into()
+            };
+            let y = inner.y + inner.height / 2;
+            frame.render_widget(
+                Paragraph::new(Line::styled(msg, Style::new().fg(theme.muted))).centered(),
+                Rect { x: inner.x, y, width: inner.width, height: 1 },
+            );
+        }
+        return;
+    }
+
+    let idx = popup.selected.min(popup.images.len() - 1);
+    popup.selected = idx;
+    let count = popup.images.len();
     let item = &mut popup.images[idx];
     let (pw, ph) = (item.img.width(), item.img.height());
+    let run_tag = match running {
+        Some(true) => format!(" · {spin} updating"),
+        Some(false) => format!(" · {spin} queued"),
+        None => String::new(),
+    };
     let title = if count > 1 {
         format!(
-            "image [{}/{count}] · cell {} · {} · {pw}x{ph}",
+            "image [{}/{count}] · cell {} · {} · {pw}x{ph}{run_tag}",
             item.index,
             popup.cell + 1,
             item.mime
         )
     } else {
-        format!("image [{}] · cell {} · {} · {pw}x{ph}", item.index, popup.cell + 1, item.mime)
+        format!(
+            "image [{}] · cell {} · {} · {pw}x{ph}{run_tag}",
+            item.index,
+            popup.cell + 1,
+            item.mime
+        )
     };
     let hint = if count > 1 {
         "←/→ j/k switch · 1–9 jump · z fullscreen · s save · Esc/q closes"

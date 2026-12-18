@@ -225,6 +225,40 @@ impl App {
             self.exec.running.drain().filter_map(|(k, v)| f(v).map(|v| (k, v))).collect();
     }
 
+    /// Keep open output/image overlays in sync while a cell runs or streams outputs.
+    fn sync_cell_overlays(&mut self, idx: usize, force_images: bool) {
+        let Some(cell) = self.notebook.cells.get(idx) else { return };
+        match &mut self.overlay {
+            Some(Overlay::OutputMenu(menu)) if self.selected == idx => {
+                let block = self.rendered.blocks.get(idx);
+                menu.has_image = cell
+                    .outputs
+                    .iter()
+                    .flatten()
+                    .any(|o| crate::ui::output_image_mime(o).is_some());
+                menu.out_lines = block.map_or(0, |b| b.out_len());
+                menu.collapsed = block.is_some_and(|b| b.collapsed);
+            }
+            Some(Overlay::ImagePopup(popup)) if popup.cell == idx => {
+                let count = cell
+                    .outputs
+                    .iter()
+                    .flatten()
+                    .filter(|o| crate::ui::output_image_mime(o).is_some())
+                    .count();
+                if force_images || count != popup.images.len() {
+                    popup.images = self.rendered.collect_popup_images(cell);
+                    if !popup.images.is_empty() {
+                        popup.selected = popup.selected.min(popup.images.len() - 1);
+                    } else {
+                        popup.selected = 0;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// A rerun replaces the cell's in-flight executions: the kernel still
     /// runs them, but their outputs must not land among the fresh run's.
     pub(super) fn supersede(&mut self, idx: usize) {
@@ -271,6 +305,7 @@ impl App {
         let msg_id = kernel.execute(cell.source.clone());
         self.rendered.rebuild_cell(idx, cell);
         self.exec.running.insert(msg_id, idx);
+        self.sync_cell_overlays(idx, true);
         self.touch_outputs();
     }
 
@@ -412,6 +447,9 @@ impl App {
                     }
                 }
                 if any {
+                    for idx in 0..self.notebook.cells.len() {
+                        self.sync_cell_overlays(idx, true);
+                    }
                     self.touch_outputs();
                 }
             }
@@ -441,6 +479,7 @@ impl App {
                     }
                     cell.push_output(output);
                     self.rendered.rebuild_cell(idx, cell);
+                    self.sync_cell_overlays(idx, false);
                     self.touch_outputs();
                 }
             }
@@ -451,6 +490,7 @@ impl App {
                     let cell = &mut self.notebook.cells[idx];
                     cell.outputs = Some(Vec::new());
                     self.rendered.rebuild_cell(idx, cell);
+                    self.sync_cell_overlays(idx, true);
                     self.touch_outputs();
                 }
             }

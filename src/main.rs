@@ -365,6 +365,16 @@ async fn run(
             _ = sigterm.recv() => app.on_signal("SIGTERM"),
             _ = sighup.recv() => app.on_signal("SIGHUP"),
             _ = sigint.recv() => app.on_signal("SIGINT"),
+            // animate cell/output/image loaders at 100ms only while a cell is executing
+            _ = async {
+                if app.exec.running.is_empty() {
+                    std::future::pending::<()>().await
+                } else {
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await
+                }
+            } => {
+                app.rendered.tick_spinner();
+            }
             // auto-dismiss the top-right notification toast cleanly after 4s
             _ = async {
                 match app.notify_at {

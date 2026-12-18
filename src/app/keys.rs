@@ -1268,10 +1268,19 @@ impl App {
 
     pub(super) fn open_image_popup(&mut self) {
         let Some(cell) = self.notebook.cells.get(self.selected) else { return };
+        let running = self.exec.running.values().any(|&c| c == self.selected);
         let has_image =
             cell.outputs.iter().flatten().any(|o| crate::ui::output_image_mime(o).is_some());
         if !has_image {
-            self.message = Some("no image output in this cell".into());
+            if running {
+                self.overlay = Some(Overlay::ImagePopup(ImagePopup {
+                    cell: self.selected,
+                    images: Vec::new(),
+                    selected: 0,
+                }));
+            } else {
+                self.message = Some("no image output in this cell".into());
+            }
             return;
         }
         if !self.rendered.has_picker() {

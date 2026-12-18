@@ -39,6 +39,45 @@ thread_local! {
     pub(super) static RENDERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+struct ReuseBlock {
+    src: Option<(Vec<Line<'static>>, Vec<InlineImage>, Vec<usize>)>,
+    out_imgs: Vec<InlineImage>,
+}
+
+fn cell_src_hash(cell: &Cell) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    cell.cell_type.hash(&mut h);
+    cell.source.hash(&mut h);
+    if cell.cell_type == "markdown"
+        && let Some(att) = cell.extra.get("attachments")
+    {
+        att.to_string().hash(&mut h);
+    }
+    h.finish()
+}
+
+fn output_image_hash(output: &Value, full: bool, width: u16, max_rows: u16) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    full.hash(&mut h);
+    width.hash(&mut h);
+    max_rows.hash(&mut h);
+    if let Some(meta) = output.get("metadata") {
+        meta.to_string().hash(&mut h);
+    }
+    if let Some(data) = output.get("data") {
+        for mime in ["image/png", "image/jpeg", "image/gif", "image/svg+xml"] {
+            if let Some(v) = data.get(mime) {
+                mime.hash(&mut h);
+                join_multiline(v).hash(&mut h);
+                break;
+            }
+        }
+    }
+    h.finish()
+}
+
 pub struct Rendered {
     pub(super) syntaxes: Syntaxes,
     pub(super) theme: Theme,
@@ -348,6 +387,10 @@ impl Rendered {
         self.picker.is_some()
     }
 
+    pub fn tick_spinner(&mut self) {
+        self.frame = self.frame.wrapping_add(1);
+    }
+
     /// Cap image heights to 40% of the current viewport height.
     pub fn set_viewport_height(&mut self, height: u16) {
         let cap = ((height as usize * 40) / 100).max(3) as u16;
@@ -502,10 +545,54 @@ impl Rendered {
     }
 
     /// The cell changed: re-render it if it has content (it is on or near
-    /// the screen), else only re-measure it.
+    /// the screen), else only re-measure it. Reuses unchanged source lines and
+    /// unchanged output images so streaming prints never flash or re-transmit plots.
     pub fn rebuild_cell(&mut self, idx: usize, cell: &Cell) {
-        let old = &self.blocks[idx];
-        let new = self.render_cell(cell, old.full_images, !old.rendered);
+        let old = &mut self.blocks[idx];
+        let src_hash = cell_src_hash(cell);
+        let reuse = if old.rendered {
+            let mut prev = std::mem::replace(old, CellBlock::empty());
+            let keep_src = prev.src_hash == src_hash && prev.src_lines > 0;
+            let (src_lines_vec, src_imgs, out_imgs): (Vec<_>, Vec<_>, Vec<_>) = if keep_src {
+                let src_lines_vec = prev.lines.drain(..prev.src_lines).collect();
+                let mut src_imgs = Vec::new();
+                let mut out_imgs = Vec::new();
+                for im in prev.images.drain(..) {
+                    if im.line < prev.src_lines {
+                        src_imgs.push(im);
+                    } else if im.key.is_some() && im.proto.is_some() {
+                        out_imgs.push(im);
+                    }
+                }
+                (src_lines_vec, src_imgs, out_imgs)
+            } else {
+                let out_imgs = prev
+                    .images
+                    .drain(..)
+                    .filter(|im| {
+                        im.line >= prev.src_lines && im.key.is_some() && im.proto.is_some()
+                    })
+                    .collect();
+                (Vec::new(), Vec::new(), out_imgs)
+            };
+            let full = prev.full_images;
+            // restore metadata into `old` so `replace` keeps it
+            old.out_scroll = prev.out_scroll;
+            old.collapsed = prev.collapsed;
+            old.elapsed = prev.elapsed;
+            old.full_images = full;
+            old.last_h = prev.last_h;
+            old.seen = prev.seen;
+            Some(ReuseBlock {
+                src: keep_src.then_some((src_lines_vec, src_imgs, prev.src_map)),
+                out_imgs,
+            })
+        } else {
+            None
+        };
+        let full = old.full_images;
+        let est = reuse.is_none();
+        let new = self.render_cell_inner(cell, full, est, reuse);
         self.replace(idx, new);
     }
 
@@ -611,7 +698,22 @@ impl Rendered {
     /// result are kept, so it skips highlighting and image decoding (sizes
     /// come from image headers) and guesses rendered math's size.
     pub(super) fn render_cell(&self, cell: &Cell, full_images: bool, est: bool) -> CellBlock {
-        let (mut lines, mut images, src_map) = if cell.cell_type == "markdown" {
+        self.render_cell_inner(cell, full_images, est, None)
+    }
+
+    fn render_cell_inner(
+        &self,
+        cell: &Cell,
+        full_images: bool,
+        est: bool,
+        mut reuse: Option<ReuseBlock>,
+    ) -> CellBlock {
+        let src_hash = cell_src_hash(cell);
+        let (mut lines, mut images, src_map) = if let Some((src_lines_vec, src_imgs, src_map)) =
+            reuse.as_mut().and_then(|r| r.src.take())
+        {
+            (src_lines_vec, src_imgs, src_map)
+        } else if cell.cell_type == "markdown" {
             self.render_markdown(&cell.source, cell.extra.get("attachments"), est)
         } else if is_latex_raw(cell) {
             // raw cell with metadata.format = text/latex: whole cell is math
@@ -635,10 +737,22 @@ impl Rendered {
             // stand-ins for it (IRkernel sends all of them for `1:3`, the
             // markdown being a numbered list): text/plain reads better here.
             let typeset = data.is_none_or(|d| d.get("text/html").is_none());
-            if let Some(img) = self
-                .try_image(output, full_images, est)
-                .or_else(|| typeset.then(|| self.try_latex(output, est))?)
-            {
+            let img_key = (!est && output_image_mime(output).is_some()).then(|| {
+                output_image_hash(output, full_images, self.width, self.max_view_img_rows)
+            });
+            let cached_img = img_key.and_then(|k| {
+                let pool = &mut reuse.as_mut()?.out_imgs;
+                let pos = pool.iter().position(|im| im.key == Some(k))?;
+                Some(pool.swap_remove(pos))
+            });
+            if let Some(mut img) = cached_img.or_else(|| {
+                let mut im = self.try_image(output, full_images, est)?;
+                im.key = img_key;
+                Some(im)
+            }) {
+                img.key = img_key;
+                self.push_image(img, &mut lines, &mut images);
+            } else if let Some(img) = typeset.then(|| self.try_latex(output, est)).flatten() {
                 self.push_image(img, &mut lines, &mut images);
             } else if let Some(md) = data.and_then(|d| d.get("text/markdown")).filter(|_| typeset) {
                 let (md_lines, md_images, _) = self.render_markdown(&join_multiline(md), None, est);
@@ -667,6 +781,7 @@ impl Rendered {
             collapsed: false,
             full_images,
             rendered: true,
+            src_hash,
             ..CellBlock::empty()
         };
         block.rewrap(self.width, self.src_chrome, self.out_chrome);
@@ -785,6 +900,7 @@ impl Rendered {
             rows: (h.div_ceil(font.height.max(1) as u32) as u16).max(1),
             proto: None,
             kitty: None,
+            key: None,
         })
     }
 

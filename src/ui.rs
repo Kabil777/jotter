@@ -219,21 +219,35 @@ fn card_top_line(
     Line::from(spans)
 }
 
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+fn cell_run_state(app: &App, ci: usize) -> Option<bool> {
+    app.exec.running.iter().find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)))
+}
+
+fn spinner_char(app: &App) -> &'static str {
+    SPINNER[(app.rendered.frame as usize) % SPINNER.len()]
+}
+
 fn card_divider_line(
     width: u16,
     border_type: crate::config::BorderStyle,
     bstyle: Style,
-    muted: Style,
+    label_style: Style,
+    run_badge: Option<(String, Style)>,
 ) -> Line<'static> {
     let (_, _, _, _, h, _, lj, rj) = border_chars(border_type);
     let label = " output ";
-    let used = 2 + label.len() + 1;
+    let badge_w = run_badge.as_ref().map_or(0, |(s, _)| s.width());
+    let used = 2 + label.len() + badge_w + 1;
     let fill = (width as usize).saturating_sub(used);
-    Line::from(vec![
-        Span::styled(format!("{lj}{h}"), bstyle),
-        Span::styled(label, muted),
-        Span::styled(format!("{}{rj}", h.to_string().repeat(fill)), bstyle),
-    ])
+    let mut spans =
+        vec![Span::styled(format!("{lj}{h}"), bstyle), Span::styled(label, label_style)];
+    if let Some((badge, style)) = run_badge {
+        spans.push(Span::styled(badge, style));
+    }
+    spans.push(Span::styled(format!("{}{rj}", h.to_string().repeat(fill)), bstyle));
+    Line::from(spans)
 }
 
 fn card_bottom_line(
@@ -631,14 +645,27 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                     return 0;
                 }
                 let v = lay.view(&app.rendered, i);
+                let loading_row = usize::from(
+                    cell_run_state(app, i).is_some()
+                        && !app.rendered.blocks[i].collapsed
+                        && v.win_rows == 0
+                        && !v.footer,
+                );
                 if bordered {
                     let vpad =
                         if app.notebook.cells[i].cell_type == "code" { code_vpad } else { 0 };
-                    let has_out = (v.win_rows > 0 || v.footer) as usize;
-                    1 + 2 * vpad + v.src + has_out + v.win_rows + v.footer as usize + 1 + gap
+                    let has_out = (v.win_rows > 0 || v.footer || loading_row > 0) as usize;
+                    1 + 2 * vpad
+                        + v.src
+                        + has_out
+                        + v.win_rows
+                        + loading_row
+                        + v.footer as usize
+                        + 1
+                        + gap
                 } else {
-                    let has_out = (v.win_rows > 0 || v.footer) as usize;
-                    1 + v.src + has_out + v.win_rows + v.footer as usize + has_out + 1
+                    let has_out = (v.win_rows > 0 || v.footer || loading_row > 0) as usize;
+                    1 + v.src + has_out + v.win_rows + loading_row + v.footer as usize + has_out + 1
                 }
             })
             .collect();
@@ -815,11 +842,15 @@ fn paint_cells(
         let editing = lay.editing == Some(ci);
         let v = lay.view(&app.rendered, ci);
         let local = a - lay.starts[ci];
-        let run = app
-            .exec
-            .running
-            .iter()
-            .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+        let run = cell_run_state(app, ci);
+        let spin = spinner_char(app);
+        let run_badge = run.map(|started| {
+            let label =
+                if started { format!("{spin} running ") } else { format!("{spin} queued ") };
+            (label, Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD))
+        });
+        let loading_row =
+            usize::from(run.is_some() && !block.collapsed && v.win_rows == 0 && !v.footer);
         let marks_str: String =
             lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
         let (line, kind) = if bordered {
@@ -827,10 +858,10 @@ fn paint_cells(
             let vpad = if cell.cell_type == "code" { code_vpad } else { 0 };
             let src_start = 1 + vpad;
             let src_end = src_start + v.src;
-            let has_out = v.win_rows > 0 || v.footer;
+            let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
             let div_row = src_end + vpad;
             let out_start = div_row + has_out as usize;
-            let foot_row = out_start + v.win_rows;
+            let foot_row = out_start + v.win_rows + loading_row;
             let bot_row = foot_row + v.footer as usize;
             if local == 0 {
                 (
@@ -886,13 +917,20 @@ fn paint_cells(
                         app.border_type,
                         bstyle,
                         Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
+                        run_badge,
                     ),
                     HitKind::Output,
                 )
             } else if local < foot_row {
-                let out_row = v.win_start + (local - out_start);
-                let out_line =
-                    block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default();
+                let out_line = if loading_row > 0 && v.win_rows == 0 {
+                    Line::styled(
+                        format!("{spin} waiting for output…"),
+                        Style::new().fg(theme.muted),
+                    )
+                } else {
+                    let out_row = v.win_start + (local - out_start);
+                    block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default()
+                };
                 (
                     wrap_card_row(dim_if_inactive(out_line, pick(ci)), inner_w, pad, vbar, bstyle),
                     HitKind::Output,
@@ -924,10 +962,10 @@ fn paint_cells(
                 (Line::raw(""), HitKind::Other)
             }
         } else {
-            let has_out = v.win_rows > 0 || v.footer;
+            let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
             let out_div = 1 + v.src;
             let out_start = out_div + has_out as usize;
-            let out_foot = out_start + v.win_rows;
+            let out_foot = out_start + v.win_rows + loading_row;
             let out_bot = out_foot + v.footer as usize;
             let bstyle = if pick(ci) == Pick::Off {
                 Style::new().fg(theme.border).add_modifier(Modifier::DIM)
@@ -984,24 +1022,35 @@ fn paint_cells(
                 (row, kind)
             } else if has_out && local == out_div {
                 let label = " output ";
-                let fill = (body.width as usize).saturating_sub(2 + label.len());
-                (
-                    Line::from(vec![
-                        Span::styled("├─", bstyle),
-                        Span::styled(
-                            label,
-                            Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled("─".repeat(fill), bstyle),
-                    ]),
-                    HitKind::Output,
-                )
+                let badge_w = run_badge.as_ref().map_or(0, |(s, _)| s.width());
+                let fill = (body.width as usize).saturating_sub(2 + label.len() + badge_w);
+                let mut spans = vec![
+                    Span::styled("├─", bstyle),
+                    Span::styled(label, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
+                ];
+                if let Some((badge, style)) = run_badge {
+                    spans.push(Span::styled(badge, style));
+                }
+                spans.push(Span::styled("─".repeat(fill), bstyle));
+                (Line::from(spans), HitKind::Output)
             } else if has_out && local < out_foot {
-                let out_row = v.win_start + (local - out_start);
-                let mut out_line = dim_if_inactive(
-                    block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default(),
-                    pick(ci),
-                );
+                let mut out_line = if loading_row > 0 && v.win_rows == 0 {
+                    Line::styled(
+                        format!("{spin} waiting for output…"),
+                        Style::new().fg(theme.muted),
+                    )
+                } else {
+                    let out_row = v.win_start + (local - out_start);
+                    dim_if_inactive(
+                        block
+                            .wrap
+                            .rows
+                            .get(block.src_rows() + out_row)
+                            .cloned()
+                            .unwrap_or_default(),
+                        pick(ci),
+                    )
+                };
                 out_line.spans.insert(0, Span::styled("│ ", bstyle));
                 (out_line, HitKind::Output)
             } else if has_out && v.footer && local == out_foot {
@@ -1206,6 +1255,12 @@ fn paint_fullscreen_stacked(
     };
     let out_bstyle = Style::new().fg(theme.border);
     let (tl, tr, _, _, h, _, _, _) = border_chars(app.border_type);
+    let spin = spinner_char(app);
+    let run_str = match run {
+        Some(true) => format!("{spin} running "),
+        Some(false) => format!("{spin} queued "),
+        None => String::new(),
+    };
     let out_title = if block.collapsed {
         format!(" output ({out_len} hidden) ")
     } else if out_len > o_rows && o_rows > 0 {
@@ -1217,13 +1272,20 @@ fn paint_fullscreen_stacked(
     } else {
         " output ".to_string()
     };
-    let fill = (out_area.width as usize).saturating_sub(out_title.len() + 3);
+    let fill = (out_area.width as usize).saturating_sub(out_title.len() + run_str.width() + 3);
     let mut o_lines = Vec::with_capacity(out_area.height as usize);
-    o_lines.push(Line::from(vec![
+    let mut header_spans = vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
         Span::styled(out_title, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
-    ]));
+    ];
+    if !run_str.is_empty() {
+        header_spans.push(Span::styled(
+            run_str,
+            Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD),
+        ));
+    }
+    header_spans.push(Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle));
+    o_lines.push(Line::from(header_spans));
     for r in 0..o_rows {
         let line = if block.collapsed && r == 0 && out_len > 0 {
             Line::styled(
@@ -1232,6 +1294,8 @@ fn paint_fullscreen_stacked(
             )
         } else if !block.collapsed && out_scroll + r < out_len {
             block.wrap.rows[block.src_rows() + out_scroll + r].clone()
+        } else if r == 0 && out_len == 0 && run.is_some() {
+            Line::styled(format!("{spin} waiting for output…"), Style::new().fg(theme.muted))
         } else if r == 0 && out_len == 0 {
             Line::styled("(no output)", Style::new().fg(theme.muted))
         } else {
@@ -1365,6 +1429,12 @@ fn paint_split_cell(
     };
     let out_bstyle = Style::new().fg(theme.border);
     let (tl, tr, _, _, h, _, _, _) = border_chars(app.border_type);
+    let spin = spinner_char(app);
+    let run_str = match run {
+        Some(true) => format!("{spin} running "),
+        Some(false) => format!("{spin} queued "),
+        None => String::new(),
+    };
     let out_title = if block.collapsed {
         format!(" output ({out_len} hidden) ")
     } else if out_len > r_rows && r_rows > 0 {
@@ -1372,13 +1442,20 @@ fn paint_split_cell(
     } else {
         " output ".to_string()
     };
-    let fill = (right.width as usize).saturating_sub(out_title.len() + 3);
+    let fill = (right.width as usize).saturating_sub(out_title.len() + run_str.width() + 3);
     let mut r_lines = Vec::with_capacity(right.height as usize);
-    r_lines.push(Line::from(vec![
+    let mut r_header = vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
         Span::styled(out_title, Style::new().fg(theme.output).add_modifier(Modifier::BOLD)),
-        Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle),
-    ]));
+    ];
+    if !run_str.is_empty() {
+        r_header.push(Span::styled(
+            run_str,
+            Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD),
+        ));
+    }
+    r_header.push(Span::styled(format!("{}{tr}", h.to_string().repeat(fill)), out_bstyle));
+    r_lines.push(Line::from(r_header));
     for r in 0..r_rows {
         let line = if block.collapsed && r == 0 && out_len > 0 {
             Line::styled(
@@ -1387,6 +1464,8 @@ fn paint_split_cell(
             )
         } else if !block.collapsed && out_scroll + r < out_len {
             out_wrapped[out_scroll + r].clone()
+        } else if r == 0 && out_len == 0 && run.is_some() {
+            Line::styled(format!("{spin} waiting for output…"), Style::new().fg(theme.muted))
         } else if r == 0 && out_len == 0 {
             Line::styled("(no output)", Style::new().fg(theme.muted))
         } else {
@@ -1618,19 +1697,25 @@ fn paint_overlays(
         };
         draw_signature(frame, sig, at, back, completion_below, body, &panel, theme);
     }
+    let spin = spinner_char(app);
+    let sel_run = cell_run_state(app, app.selected);
+    let popup_run = match &app.overlay {
+        Some(Overlay::ImagePopup(p)) => cell_run_state(app, p.cell),
+        _ => None,
+    };
     match &mut app.overlay {
         Some(Overlay::Help(help)) => draw_help(frame, help, theme),
         Some(Overlay::Logs(logs)) => draw_logs(frame, logs, theme),
         Some(Overlay::Debug(text)) => draw_debug(frame, text, theme),
         Some(Overlay::Pager(pager)) => draw_pager(frame, pager, theme),
-        Some(Overlay::OutputMenu(menu)) => draw_output_menu(frame, menu, theme),
+        Some(Overlay::OutputMenu(menu)) => draw_output_menu(frame, menu, sel_run, spin, theme),
         Some(Overlay::OutputView(view)) => {
             if let Some(block) = app.rendered.blocks.get(app.selected) {
                 draw_output_view(frame, view, app.selected, block, theme);
             }
         }
         Some(Overlay::ImagePopup(popup)) => {
-            draw_image_popup(frame, popup, &app.rendered, theme);
+            draw_image_popup(frame, popup, popup_run, spin, &app.rendered, theme);
         }
         // centered, any key closes
         Some(Overlay::Zoom(proto)) => {

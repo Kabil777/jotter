@@ -25,6 +25,8 @@ pub struct InlineImage {
     /// None in a layout pass: sized, never decoded or encoded.
     pub(super) proto: Option<SlicedProtocol>,
     pub(super) kitty: Option<KittyImage>,
+    /// Cache key for output images so unchanged images aren't re-transmitted on stream updates.
+    pub(super) key: Option<u64>,
 }
 
 /// A kitty image's terminal-side copy, deleted when the image is dropped
@@ -230,6 +232,8 @@ pub struct CellBlock {
     pub last_h: Option<usize>,
     /// Frame it was last near the screen (render window), for eviction.
     pub(super) seen: u64,
+    /// Hash of `(cell_type, source)` so streaming output updates skip re-highlighting source.
+    pub(super) src_hash: u64,
 }
 
 impl CellBlock {
@@ -250,6 +254,7 @@ impl CellBlock {
             laid_for: None,
             last_h: None,
             seen: 0,
+            src_hash: 0,
         }
     }
 
