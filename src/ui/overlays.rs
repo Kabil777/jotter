@@ -64,6 +64,15 @@ fn overlay_rect(outer: Rect, w: u16, h: u16) -> Rect {
     if most(w, outer.width) || most(h, outer.height) { outer } else { centered(outer, w, h) }
 }
 
+/// Selection highlight style inside floating menus: themed `panel_sel` band
+/// when available, falling back to `REVERSED`.
+fn selected_row_style(theme: &UiTheme) -> Style {
+    match theme.panel_sel {
+        Some(sel) => Style::new().bg(sel).add_modifier(Modifier::BOLD),
+        None => Style::new().add_modifier(Modifier::REVERSED),
+    }
+}
+
 /// The notebook's kernel isn't installed, or `:kernel`: a filter field over
 /// the ones that are (`App::on_key_kernel_pick` takes the keys).
 pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick, theme: &UiTheme) {
@@ -72,13 +81,10 @@ pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick, the
     // the window of ROWS matches that keeps the selection in view
     let first = pick.selected.saturating_sub(ROWS - 1);
     let mut lines = vec![Line::from(format!("› {}▏", pick.filter))];
+    let sel_style = selected_row_style(theme);
     lines.extend(shown.iter().enumerate().skip(first).take(ROWS).map(|(i, k)| {
         let line = Line::from(format!("  {k}"));
-        if i == pick.selected {
-            line.style(Style::new().add_modifier(Modifier::REVERSED))
-        } else {
-            line
-        }
+        if i == pick.selected { line.style(sel_style) } else { line }
     }));
     if shown.is_empty() {
         lines.push(Line::styled("  no match", Style::new().fg(theme.muted)));
@@ -650,7 +656,7 @@ pub(super) fn draw_output_menu(frame: &mut Frame, menu: &crate::app::OutputMenu,
                 ])
             };
             if i == menu.selected {
-                line = line.style(Style::new().add_modifier(Modifier::REVERSED));
+                line = line.style(selected_row_style(theme));
             }
             line
         })
@@ -1295,7 +1301,7 @@ pub(super) fn draw_notify(
     {
         (" ", "Warning", theme.raw)
     } else {
-        (" ", "Messages", theme.mode_insert)
+        (" ", "Messages", theme.accent)
     };
 
     let head_left_w = icon.width() + title.width();
@@ -1325,7 +1331,7 @@ pub(super) fn draw_notify(
     let fg = theme.status_fg.unwrap_or(theme.output);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(level).bg(bg))
+        .border_style(Style::new().fg(theme.border).bg(bg))
         .style(Style::new().bg(bg))
         .padding(Padding::horizontal(1));
     let inner = block.inner(area);

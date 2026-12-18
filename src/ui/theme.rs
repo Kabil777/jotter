@@ -143,7 +143,7 @@ impl UiTheme {
                 badge_fg: Color::Rgb(0x28, 0x28, 0x28),
                 mark: Color::Rgb(0xfa, 0xbd, 0x2f),
                 panel_bg: Some(Color::Rgb(0x28, 0x28, 0x28)),
-                panel_sel: Some(Color::Rgb(0x3c, 0x38, 0x36)),
+                panel_sel: Some(Color::Rgb(0x50, 0x49, 0x45)),
                 mode_view: Color::Rgb(0x83, 0xa5, 0x98),
                 mode_insert: Color::Rgb(0xb8, 0xbb, 0x26),
                 mode_visual: Color::Rgb(0xfe, 0x80, 0x19),
