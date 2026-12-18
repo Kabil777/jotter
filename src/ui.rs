@@ -183,6 +183,7 @@ fn card_top_line(
     cell: &Cell,
     pick: Pick,
     run: Option<bool>,
+    run_elapsed: Option<std::time::Duration>,
     spin: &str,
     editing: bool,
     elapsed: Option<std::time::Duration>,
@@ -209,12 +210,7 @@ fn card_top_line(
             Style::new().fg(theme.mark).add_modifier(Modifier::BOLD),
         ));
     }
-    if run.is_none()
-        && crate::config::get().ui.show_execution_time
-        && let Some(d) = elapsed
-    {
-        spans.push(Span::styled(format!(" · {}", fmt_duration(d)), Style::new().fg(theme.muted)));
-    }
+    push_exec_time_span(&mut spans, run, run_elapsed, elapsed, theme);
     let badge = run_corner_badge(run, spin, theme);
     let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
     let used: usize = spans.iter().map(Span::width).sum();
@@ -232,7 +228,43 @@ fn card_top_line(
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 fn cell_run_state(app: &App, ci: usize) -> Option<bool> {
-    app.exec.running.iter().find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)))
+    app.exec.running.iter().find_map(|(m, &c)| {
+        if c != ci {
+            return None;
+        }
+        let started = app.exec.started.get(m);
+        let since = app.exec.queued_at.get(m).or(started)?;
+        (since.elapsed() >= crate::app::RUN_VISUAL_DELAY).then(|| started.is_some())
+    })
+}
+
+fn cell_run_elapsed(app: &App, ci: usize) -> Option<std::time::Duration> {
+    if cell_run_state(app, ci) != Some(true) {
+        return None;
+    }
+    app.exec
+        .running
+        .iter()
+        .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.get(m).map(|t| t.elapsed())))
+        .flatten()
+}
+
+fn push_exec_time_span(
+    spans: &mut Vec<Span<'static>>,
+    run: Option<bool>,
+    run_elapsed: Option<std::time::Duration>,
+    elapsed: Option<std::time::Duration>,
+    theme: &UiTheme,
+) {
+    if !crate::config::get().ui.show_execution_time {
+        return;
+    }
+    if let Some(d) = run_elapsed.or(elapsed) {
+        let color = if run.is_some() { theme.kernel_busy } else { theme.muted };
+        spans.push(Span::styled(format!(" · {:>6}", fmt_duration(d)), Style::new().fg(color)));
+    } else if run.is_some() {
+        spans.push(Span::styled(" ·     --", Style::new().fg(theme.muted)));
+    }
 }
 
 fn spinner_char(app: &App) -> &'static str {
@@ -241,7 +273,8 @@ fn spinner_char(app: &App) -> &'static str {
 
 fn run_corner_badge(run: Option<bool>, spin: &str, theme: &UiTheme) -> Option<(String, Style)> {
     run.map(|started| {
-        let label = if started { format!(" {spin} running ") } else { format!(" {spin} queued ") };
+        // Equal 11-column labels keep border dashes steady between queued and running.
+        let label = if started { format!(" {spin} running ") } else { format!(" {spin} queued  ") };
         (label, Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD))
     })
 }
@@ -252,6 +285,10 @@ fn loading_rows_for(running: bool, collapsed: bool, v: &CellView) -> usize {
     } else {
         0
     }
+}
+
+fn output_footer_slot(has_out: bool, v: &CellView) -> bool {
+    v.footer || (has_out && crate::config::get().ui.fixed_output_window)
 }
 
 fn card_divider_line(
@@ -349,6 +386,7 @@ fn header_line(
     cell: &Cell,
     pick: Pick,
     run: Option<bool>,
+    run_elapsed: Option<std::time::Duration>,
     spin: &str,
     editing: bool,
     elapsed: Option<std::time::Duration>,
@@ -387,12 +425,7 @@ fn header_line(
             Style::new().fg(theme.mark).add_modifier(Modifier::BOLD),
         ));
     }
-    if run.is_none()
-        && crate::config::get().ui.show_execution_time
-        && let Some(d) = elapsed
-    {
-        spans.push(Span::styled(format!(" · {}", fmt_duration(d)), Style::new().fg(theme.muted)));
-    }
+    push_exec_time_span(&mut spans, run, run_elapsed, elapsed, theme);
     let badge = run_corner_badge(run, spin, theme);
     let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
     let used: usize = spans.iter().map(Span::width).sum();
@@ -683,18 +716,26 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                 if bordered {
                     let vpad =
                         if app.notebook.cells[i].cell_type == "code" { code_vpad } else { 0 };
-                    let has_out = (v.win_rows > 0 || v.footer || loading_row > 0) as usize;
+                    let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
+                    let foot = usize::from(output_footer_slot(has_out, &v));
                     1 + 2 * vpad
                         + v.src
-                        + has_out
+                        + has_out as usize
                         + v.win_rows
                         + loading_row
-                        + v.footer as usize
+                        + foot
                         + 1
                         + gap
                 } else {
-                    let has_out = (v.win_rows > 0 || v.footer || loading_row > 0) as usize;
-                    1 + v.src + has_out + v.win_rows + loading_row + v.footer as usize + has_out + 1
+                    let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
+                    let foot = usize::from(output_footer_slot(has_out, &v));
+                    1 + v.src
+                        + has_out as usize
+                        + v.win_rows
+                        + loading_row
+                        + foot
+                        + has_out as usize
+                        + 1
                 }
             })
             .collect();
@@ -872,6 +913,7 @@ fn paint_cells(
         let v = lay.view(&app.rendered, ci);
         let local = a - lay.starts[ci];
         let run = cell_run_state(app, ci);
+        let run_elapsed = cell_run_elapsed(app, ci);
         let spin = spinner_char(app);
         let loading_row = loading_rows_for(run.is_some(), block.collapsed, &v);
         let marks_str: String =
@@ -882,16 +924,18 @@ fn paint_cells(
             let src_start = 1 + vpad;
             let src_end = src_start + v.src;
             let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
+            let has_foot_slot = output_footer_slot(has_out, &v);
             let div_row = src_end + vpad;
             let out_start = div_row + has_out as usize;
             let foot_row = out_start + v.win_rows + loading_row;
-            let bot_row = foot_row + v.footer as usize;
+            let bot_row = foot_row + usize::from(has_foot_slot);
             if local == 0 {
                 (
                     card_top_line(
                         cell,
                         pick(ci),
                         run,
+                        run_elapsed,
                         spin,
                         editing,
                         block.elapsed,
@@ -962,27 +1006,23 @@ fn paint_cells(
                     wrap_card_row(dim_if_inactive(out_line, pick(ci)), inner_w, pad, vbar, bstyle),
                     HitKind::Output,
                 )
-            } else if v.footer && local == foot_row {
-                let label = if block.collapsed {
-                    format!("··· {} output lines hidden (o) ···", v.out_len)
+            } else if has_foot_slot && local == foot_row {
+                let foot_line = if v.footer {
+                    let label = if block.collapsed {
+                        format!("··· {} output lines hidden (o) ···", v.out_len)
+                    } else {
+                        format!(
+                            "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
+                            v.win_start + 1,
+                            v.win_start + v.win_rows,
+                            v.out_len
+                        )
+                    };
+                    Line::styled(label, Style::new().fg(theme.muted))
                 } else {
-                    format!(
-                        "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
-                        v.win_start + 1,
-                        v.win_start + v.win_rows,
-                        v.out_len
-                    )
+                    Line::raw("")
                 };
-                (
-                    wrap_card_row(
-                        Line::styled(label, Style::new().fg(theme.muted)),
-                        inner_w,
-                        pad,
-                        vbar,
-                        bstyle,
-                    ),
-                    HitKind::Output,
-                )
+                (wrap_card_row(foot_line, inner_w, pad, vbar, bstyle), HitKind::Output)
             } else if local == bot_row {
                 (card_bottom_line(body.width, app.border_type, bstyle), HitKind::Other)
             } else {
@@ -990,10 +1030,11 @@ fn paint_cells(
             }
         } else {
             let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
+            let has_foot_slot = output_footer_slot(has_out, &v);
             let out_div = 1 + v.src;
             let out_start = out_div + has_out as usize;
             let out_foot = out_start + v.win_rows + loading_row;
-            let out_bot = out_foot + v.footer as usize;
+            let out_bot = out_foot + usize::from(has_foot_slot);
             let bstyle = if pick(ci) == Pick::Off {
                 Style::new().fg(theme.border).add_modifier(Modifier::DIM)
             } else {
@@ -1005,6 +1046,7 @@ fn paint_cells(
                         cell,
                         pick(ci),
                         run,
+                        run_elapsed,
                         spin,
                         editing,
                         block.elapsed,
@@ -1086,24 +1128,28 @@ fn paint_cells(
                 };
                 out_line.spans.insert(0, Span::styled("│ ", bstyle));
                 (out_line, HitKind::Output)
-            } else if has_out && v.footer && local == out_foot {
-                let label = if block.collapsed {
-                    format!("··· {} output lines hidden (o) ···", v.out_len)
-                } else {
-                    format!(
-                        "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
-                        v.win_start + 1,
-                        v.win_start + v.win_rows,
-                        v.out_len
+            } else if has_out && has_foot_slot && local == out_foot {
+                if v.footer {
+                    let label = if block.collapsed {
+                        format!("··· {} output lines hidden (o) ···", v.out_len)
+                    } else {
+                        format!(
+                            "··· output {}–{} of {} · [ ] or wheel scrolls, o hides ···",
+                            v.win_start + 1,
+                            v.win_start + v.win_rows,
+                            v.out_len
+                        )
+                    };
+                    (
+                        Line::from(vec![
+                            Span::styled("│ ", bstyle),
+                            Span::styled(label, Style::new().fg(theme.muted)),
+                        ]),
+                        HitKind::Output,
                     )
-                };
-                (
-                    Line::from(vec![
-                        Span::styled("│ ", bstyle),
-                        Span::styled(label, Style::new().fg(theme.muted)),
-                    ]),
-                    HitKind::Output,
-                )
+                } else {
+                    (Line::styled("│ ", bstyle), HitKind::Output)
+                }
             } else if has_out && local == out_bot {
                 let fill = (body.width as usize).saturating_sub(1);
                 (Line::styled(format!("└{}", "─".repeat(fill)), bstyle), HitKind::Output)
@@ -1201,11 +1247,8 @@ fn paint_fullscreen_stacked(
     let pad = crate::config::get().ui.cell_padding as usize;
     let (_, _, _, _, _, vbar, _, _) = border_chars(app.border_type);
     let bstyle = card_border_style(cell, Pick::Selected, theme);
-    let run = app
-        .exec
-        .running
-        .iter()
-        .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+    let run = cell_run_state(app, ci);
+    let run_elapsed = cell_run_elapsed(app, ci);
     let marks_str: String =
         lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
 
@@ -1232,6 +1275,7 @@ fn paint_fullscreen_stacked(
         cell,
         Pick::Selected,
         run,
+        run_elapsed,
         spin,
         editing,
         block.elapsed,
@@ -1375,11 +1419,8 @@ fn paint_split_cell(
     let pad = crate::config::get().ui.cell_padding as usize;
     let (_, _, _, _, _, vbar, _, _) = border_chars(app.border_type);
     let bstyle = card_border_style(cell, Pick::Selected, theme);
-    let run = app
-        .exec
-        .running
-        .iter()
-        .find_map(|(m, &c)| (c == ci).then(|| app.exec.started.contains_key(m)));
+    let run = cell_run_state(app, ci);
+    let run_elapsed = cell_run_elapsed(app, ci);
     let marks_str: String =
         lay.marks.iter().filter(|m| m.0 == ci).map(|m| format!("'{}", m.1)).collect();
 
@@ -1395,6 +1436,7 @@ fn paint_split_cell(
         cell,
         Pick::Selected,
         run,
+        run_elapsed,
         spin,
         editing,
         block.elapsed,

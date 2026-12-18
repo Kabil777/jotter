@@ -1817,9 +1817,11 @@ fn notify_toast_renders_top_right_and_status_aligns_with_theme() {
     let status_row = &rows[19];
     assert!(!status_row.contains("kernel 'python3' ready"), "{status_row}");
     assert!(status_row.contains("cell 1/1") && status_row.contains("no kernel"), "{status_row}");
-    // Dracula derives a themed status background rather than default Reset.
+    // Dracula derives a themed status background rather than default Reset, while toast keeps terminal bg.
     let buf = terminal.backend().buffer();
     assert!(matches!(buf[(10, 19)].bg, Color::Rgb(_, _, _)));
+    let msg_x = rows[2].find("Messages").unwrap() as u16;
+    assert_eq!(buf[(msg_x, 2)].bg, Color::Reset);
 
     // Error messages classify as Error toast.
     app.message = Some("save failed: permission denied".into());
@@ -1891,13 +1893,22 @@ fn streaming_output_reuses_unchanged_images_and_shows_loaders() {
     assert_eq!(app.rendered.blocks[0].lines[0].to_string(), "cached-src-line");
     assert_eq!(app.rendered.blocks[0].images[0].key, key_before);
 
-    // Running cell with empty output shows loader in card output, OutputMenu, and ImagePopup.
+    // Within RUN_VISUAL_DELAY, fast executions do not flash spinner or waiting loader.
     app.notebook.cells[0].outputs = Some(Vec::new());
     app.rendered.rebuild_cell(0, &app.notebook.cells[0]);
     app.exec.running.insert("req1".into(), 0);
     app.exec.started.insert("req1".into(), std::time::Instant::now());
 
     let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 18)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let immediate = buffer_rows(&term).join("\n");
+    assert!(!immediate.contains("running") && !immediate.contains("waiting for output"));
+
+    // Once past RUN_VISUAL_DELAY, loader, OutputMenu, and ImagePopup appear cleanly with fixed height.
+    let past_delay = std::time::Instant::now()
+        - crate::app::RUN_VISUAL_DELAY
+        - std::time::Duration::from_millis(50);
+    app.exec.started.insert("req1".into(), past_delay);
     term.draw(|f| draw(f, &mut app)).unwrap();
     let card_rows = buffer_rows(&term);
     let card_screen = card_rows.join("\n");
@@ -1909,9 +1920,23 @@ fn streaming_output_reuses_unchanged_images_and_shows_loaders() {
     assert!(top_row.contains("running"), "expected running badge in top header: {top_row}");
     let out_div = card_rows.iter().position(|r| r.contains("output")).unwrap();
     assert!(!card_rows[out_div].contains("running"), "{}", card_rows[out_div]);
-    // fixed_output_window keeps max_output_rows (5) between divider and bottom border.
+    // fixed_output_window keeps max_output_rows + 1 (footer slot) across waiting, short, and long outputs.
     let bot_row = card_rows.iter().rposition(|r| r.contains('╰')).unwrap();
-    assert_eq!(bot_row - out_div - 1, crate::config::Config::default().max_output_rows);
+    let waiting_h = bot_row - out_div - 1;
+    assert_eq!(waiting_h, crate::config::Config::default().max_output_rows + 1);
+
+    let overflow: String = (0..20).map(|i| format!("row {i}\n")).collect();
+    app.notebook.cells[0].push_output(
+        serde_json::json!({"output_type": "stream", "name": "stdout", "text": [overflow]}),
+    );
+    app.rendered.rebuild_cell(0, &app.notebook.cells[0]);
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let ov_rows = buffer_rows(&term);
+    let ov_div = ov_rows.iter().position(|r| r.contains("output")).unwrap();
+    let ov_bot = ov_rows.iter().rposition(|r| r.contains('╰')).unwrap();
+    assert_eq!(ov_bot - ov_div - 1, waiting_h);
+    app.notebook.cells[0].outputs = Some(Vec::new());
+    app.rendered.rebuild_cell(0, &app.notebook.cells[0]);
 
     app.on_key(crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('O'),

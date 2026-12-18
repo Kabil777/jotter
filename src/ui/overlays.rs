@@ -1319,7 +1319,7 @@ pub(super) fn draw_notify(
     msg: &str,
     timestamp: &str,
     body: Rect,
-    panel: &Panel,
+    _panel: &Panel,
     theme: &UiTheme,
 ) {
     use ratatui::widgets::{Block, BorderType, Clear, Padding};
@@ -1373,7 +1373,13 @@ pub(super) fn draw_notify(
         width: w,
         height: h,
     };
-    let bg = panel.bg;
+    let bg = crate::config::get()
+        .ui
+        .colors
+        .panel_bg
+        .as_deref()
+        .and_then(super::theme::parse_color)
+        .unwrap_or(Color::Reset);
     let fg = theme.output;
     let block = Block::bordered()
         .border_type(BorderType::Rounded)

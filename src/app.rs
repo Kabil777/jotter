@@ -320,12 +320,20 @@ pub enum Action {
     Copy(String),
 }
 
+/// Delay before displaying the running spinner/loader so fast cells don't flicker.
+pub const RUN_VISUAL_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The kernel session: its process, and which cells it is running.
 pub struct Exec {
     pub kernel: Option<Kernel>,
     pub kernel_busy: bool,
     /// In-flight executions: msg_id -> cell index (remapped on cell ops).
     pub running: HashMap<String, usize>,
+    /// Submission timestamps for each msg_id (drives `RUN_VISUAL_DELAY`).
+    pub queued_at: HashMap<String, Instant>,
+    /// Reruns whose previous outputs stay visible until new output arrives,
+    /// `RUN_VISUAL_DELAY` elapses, or execution finishes cleanly.
+    pub pending_rerun_clear: HashMap<String, usize>,
     kernel_name: String,
     /// Names of the installed kernels, as of the last launch.
     pub installed: Vec<String>,
@@ -504,6 +512,8 @@ impl App {
                 kernel: None,
                 kernel_busy: false,
                 running: HashMap::new(),
+                queued_at: HashMap::new(),
+                pending_rerun_clear: HashMap::new(),
                 started: HashMap::new(),
                 kernel_name,
                 events_tx,

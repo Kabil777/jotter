@@ -184,6 +184,8 @@ impl App {
     /// Drop all in-flight execution bookkeeping (restart, death, reload).
     pub(super) fn forget_executions(&mut self) {
         self.exec.running.clear();
+        self.exec.queued_at.clear();
+        self.exec.pending_rerun_clear.clear();
         self.exec.started.clear();
         self.exec.pending_clear.clear();
         self.exec.half_done.clear();
@@ -212,7 +214,17 @@ impl App {
         {
             b.elapsed = Some(t.elapsed());
         }
+        if let Some(idx) = self.exec.pending_rerun_clear.remove(&parent)
+            && self.target_cell(&parent) == Some(idx)
+        {
+            let cell = &mut self.notebook.cells[idx];
+            cell.outputs = Some(Vec::new());
+            self.rendered.rebuild_cell(idx, cell);
+            self.sync_cell_overlays(idx, true);
+            self.touch_outputs();
+        }
         self.exec.running.remove(&parent);
+        self.exec.queued_at.remove(&parent);
         self.exec.started.remove(&parent);
         self.exec.pending_clear.remove(&parent);
         if self.exec.running.is_empty() {
@@ -220,9 +232,43 @@ impl App {
         }
     }
 
+    /// Clear previous outputs for reruns that are still waiting past `RUN_VISUAL_DELAY`,
+    /// revealing the output loader without flickering fast cells.
+    pub fn flush_delayed_rerun_clears(&mut self) {
+        let ready: Vec<(String, usize)> = self
+            .exec
+            .pending_rerun_clear
+            .iter()
+            .filter_map(|(m, &idx)| {
+                let past = self
+                    .exec
+                    .queued_at
+                    .get(m)
+                    .is_some_and(|t| t.elapsed() >= super::RUN_VISUAL_DELAY);
+                past.then(|| (m.clone(), idx))
+            })
+            .collect();
+        for (m, idx) in ready {
+            self.exec.pending_rerun_clear.remove(&m);
+            if self.target_cell(&m) == Some(idx) {
+                let cell = &mut self.notebook.cells[idx];
+                cell.outputs = Some(Vec::new());
+                self.rendered.rebuild_cell(idx, cell);
+                self.sync_cell_overlays(idx, true);
+                self.touch_outputs();
+            }
+        }
+    }
+
     pub(super) fn remap_running(&mut self, f: impl Fn(usize) -> Option<usize>) {
         self.exec.running =
             self.exec.running.drain().filter_map(|(k, v)| f(v).map(|v| (k, v))).collect();
+        self.exec.pending_rerun_clear = self
+            .exec
+            .pending_rerun_clear
+            .drain()
+            .filter_map(|(k, v)| f(v).map(|v| (k, v)))
+            .collect();
     }
 
     /// Keep open output/image overlays in sync while a cell runs or streams outputs.
@@ -266,6 +312,8 @@ impl App {
         exec.running.retain(|parent, i| {
             let stale = *i == idx;
             if stale {
+                exec.queued_at.remove(parent);
+                exec.pending_rerun_clear.remove(parent);
                 exec.started.remove(parent);
                 exec.pending_clear.remove(parent);
                 exec.half_done.remove(parent);
@@ -296,17 +344,16 @@ impl App {
             }
             return;
         };
-        cell.outputs = Some(Vec::new());
         // a fresh run follows its tail, even if the previous output had been
-        // scrolled up (rebuild_cell preserves the viewport across rebuilds)
+        // scrolled up (rebuild_cell preserves the viewport across rebuilds).
+        // Defer clearing previous outputs until new output arrives or RUN_VISUAL_DELAY elapses.
         if let Some(b) = self.rendered.blocks.get_mut(idx) {
             b.out_scroll = usize::MAX;
         }
         let msg_id = kernel.execute(cell.source.clone());
-        self.rendered.rebuild_cell(idx, cell);
+        self.exec.queued_at.insert(msg_id.clone(), Instant::now());
+        self.exec.pending_rerun_clear.insert(msg_id.clone(), idx);
         self.exec.running.insert(msg_id, idx);
-        self.sync_cell_overlays(idx, true);
-        self.touch_outputs();
     }
 
     pub fn apply_kernel_event(&mut self, event: Event) {
@@ -474,19 +521,22 @@ impl App {
             Event::Output { parent, output } => {
                 if let Some(idx) = self.target_cell(&parent) {
                     let cell = &mut self.notebook.cells[idx];
-                    if self.exec.pending_clear.remove(&parent) {
+                    let cleared_rerun = self.exec.pending_rerun_clear.remove(&parent).is_some();
+                    if self.exec.pending_clear.remove(&parent) || cleared_rerun {
                         cell.outputs = Some(Vec::new());
                     }
                     cell.push_output(output);
                     self.rendered.rebuild_cell(idx, cell);
-                    self.sync_cell_overlays(idx, false);
+                    self.sync_cell_overlays(idx, cleared_rerun);
                     self.touch_outputs();
                 }
             }
             Event::Clear { parent, wait } => {
                 if wait {
+                    self.exec.pending_rerun_clear.remove(&parent);
                     self.exec.pending_clear.insert(parent);
                 } else if let Some(idx) = self.target_cell(&parent) {
+                    self.exec.pending_rerun_clear.remove(&parent);
                     let cell = &mut self.notebook.cells[idx];
                     cell.outputs = Some(Vec::new());
                     self.rendered.rebuild_cell(idx, cell);
