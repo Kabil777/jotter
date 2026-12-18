@@ -1115,9 +1115,13 @@ fn visual_selection_marks_its_cells_in_the_gutter() {
             .position(|r| r.starts_with("▌") && r.trim_end().ends_with(&format!(" {src}")));
         terminal.backend().buffer()[(0, y.unwrap() as u16)].fg
     };
-    let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+    let theme = UiTheme::resolve_with_syntax(
+        app.ui_theme,
+        &app.rendered.theme,
+        &crate::config::UiColors::default(),
+    );
     assert_eq!((fg("a"), fg("b")), (theme.border_visual, theme.border_visual));
-    assert_eq!(fg("c"), Color::Cyan, "outside the selection");
+    assert_eq!(fg("c"), theme.code, "outside the selection");
     assert!(rows.last().unwrap().contains("V-LINE"));
 }
 
@@ -1316,7 +1320,9 @@ fn bordered_cards_render_box_and_output_divider() {
     let out_col = rows[out_row as usize][..rows[out_row as usize].find("output").unwrap()]
         .chars()
         .count() as u16;
-    assert_eq!(terminal.backend().buffer()[(out_col, out_row)].fg, Color::White);
+    let expected_auto =
+        UiTheme::resolve_with_syntax(app.ui_theme, &app.rendered.theme, &Default::default());
+    assert_eq!(terminal.backend().buffer()[(out_col, out_row)].fg, expected_auto.output);
 
     app.ui_theme = crate::config::UiThemePreset::GruvboxDark;
     terminal.draw(|f| draw(f, &mut app)).unwrap();
@@ -1404,7 +1410,46 @@ fn ui_theme_presets_and_hex_overrides() {
 
     let gruvbox = super::cache::resolve_syntax_theme("gruvbox-dark");
     let ocean = super::cache::resolve_syntax_theme("base16-ocean.dark");
+    let expected_auto = UiTheme::resolve_with_syntax(
+        crate::config::UiThemePreset::Auto,
+        &ocean,
+        &crate::config::UiColors::default(),
+    );
     assert_ne!(gruvbox.settings.background, ocean.settings.background);
+    let tokyo = super::cache::resolve_syntax_theme("tokyo-night");
+    assert_ne!(tokyo.settings.background, ocean.settings.background);
+
+    // Non-gruvbox presets and Auto syntax themes resolve to cohesive TrueColor palettes.
+    for preset in [
+        crate::config::UiThemePreset::CatppuccinMocha,
+        crate::config::UiThemePreset::TokyoNight,
+        crate::config::UiThemePreset::Nord,
+        crate::config::UiThemePreset::MinimalDark,
+        crate::config::UiThemePreset::MinimalLight,
+    ] {
+        let p = UiTheme::from_preset(preset);
+        assert!(matches!(p.status_bg, Some(Color::Rgb(_, _, _))));
+        assert!(matches!(p.panel_bg, Some(Color::Rgb(_, _, _))));
+        assert!(matches!(p.accent, Color::Rgb(_, _, _)));
+    }
+    let dracula = super::cache::resolve_syntax_theme("dracula");
+    let drac_ui = UiTheme::resolve_with_syntax(
+        crate::config::UiThemePreset::Auto,
+        &dracula,
+        &crate::config::UiColors::default(),
+    );
+    assert!(matches!(drac_ui.accent, Color::Rgb(_, _, _)));
+    assert!(matches!(drac_ui.markdown, Color::Rgb(_, _, _)));
+    assert!(matches!(drac_ui.kernel_idle, Color::Rgb(_, _, _)));
+    assert_ne!(drac_ui.accent, expected_auto.accent);
+
+    let light = super::cache::resolve_syntax_theme("Solarized (light)");
+    let light_ui = UiTheme::resolve_with_syntax(
+        crate::config::UiThemePreset::Auto,
+        &light,
+        &crate::config::UiColors::default(),
+    );
+    assert!(matches!(light_ui.panel_bg, Some(Color::Rgb(r, _, _)) if r > 180));
 }
 
 #[test]
@@ -1711,7 +1756,12 @@ fn active_cell_renders_inline_error_and_warning_virtual_text() {
         .chars()
         .count() as u16;
     let warn_style = terminal.backend().buffer()[(warn_col, warn_row)].style();
-    let expected_warn = UiTheme::from_preset(crate::config::UiThemePreset::Auto).warn;
+    let expected_warn = UiTheme::resolve_with_syntax(
+        app.ui_theme,
+        &app.rendered.theme,
+        &crate::config::UiColors::default(),
+    )
+    .warn;
     assert_eq!(warn_style.fg, Some(expected_warn));
     assert!(warn_style.add_modifier.contains(Modifier::DIM));
     assert!(warn_style.add_modifier.contains(Modifier::ITALIC));

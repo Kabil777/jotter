@@ -31,6 +31,7 @@ pub use theme::UiTheme;
 
 use block::{Wrapped, wrap_lines};
 pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit, tmux_wrap};
+pub(crate) use cache::find_syntax_theme;
 pub use cache::{Rendered, is_latex_raw, notebook_language, output_image_bytes, output_image_mime};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{

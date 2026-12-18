@@ -463,32 +463,19 @@ impl App {
             }
             ("theme", arg) => {
                 use crate::config::UiThemePreset;
-                let preset = match arg {
-                    "auto" => Some(UiThemePreset::Auto),
-                    "catppuccin-mocha" | "catppuccin" => Some(UiThemePreset::CatppuccinMocha),
-                    "tokyo-night" | "tokyonight" => Some(UiThemePreset::TokyoNight),
-                    "gruvbox-dark" | "gruvbox" => Some(UiThemePreset::GruvboxDark),
-                    "nord" => Some(UiThemePreset::Nord),
-                    "minimal-dark" => Some(UiThemePreset::MinimalDark),
-                    "minimal-light" => Some(UiThemePreset::MinimalLight),
-                    _ => None,
-                };
-                match preset {
-                    Some(p) => {
-                        self.ui_theme = p;
-                        let syntax = match p {
-                            UiThemePreset::Auto => crate::config::get().theme.as_str(),
-                            _ => arg,
-                        };
-                        self.rendered.set_syntax_theme(syntax, &self.notebook);
-                        self.message = Some(format!("UI theme: {arg}"));
-                    }
-                    None => {
-                        self.message = Some(
-                            "themes: auto, catppuccin-mocha, tokyo-night, gruvbox-dark, nord, minimal-dark, minimal-light"
-                                .into(),
-                        );
-                    }
+                if arg.eq_ignore_ascii_case("auto") {
+                    self.ui_theme = UiThemePreset::Auto;
+                    self.rendered.set_syntax_theme(&crate::config::get().theme, &self.notebook);
+                    self.message = Some("theme: auto".into());
+                } else if crate::ui::find_syntax_theme(arg).is_some() {
+                    self.ui_theme = UiThemePreset::from_theme_name(arg);
+                    self.rendered.set_syntax_theme(arg, &self.notebook);
+                    self.message = Some(format!("theme: {arg}"));
+                } else {
+                    self.message = Some(
+                        "themes: auto, gruvbox-dark, catppuccin-mocha, tokyo-night, nord, minimal-dark, minimal-light, dracula, Solarized (dark), ..."
+                            .into(),
+                    );
                 }
             }
             ("style", arg) => {

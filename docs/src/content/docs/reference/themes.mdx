@@ -19,19 +19,19 @@ These presets apply matched colors across both the TUI interface and code syntax
 
 | Value | UI style | Syntax theme |
 | --- | --- | --- |
-| `"auto"` | Uses your terminal's ANSI palette | Follows `base16-ocean.dark` |
+| `"auto"` | Derives full UI palette, panels, and chrome directly from the active syntax theme | Follows active syntax theme (`base16-ocean.dark` by default) |
 | `"gruvbox-dark"` *(or `"gruvbox"`)* | Gruvbox Dark palette with neutral borders & aqua accents | `gruvbox-dark` |
 | `"catppuccin-mocha"` *(or `"catppuccin"`)* | Catppuccin Mocha palette | `catppuccin-mocha` |
-| `"tokyo-night"` | Tokyo Night palette | Dark syntax fallback |
-| `"nord"` | Nord arctic palette | `nord` |
-| `"minimal-dark"` | Monochrome dark UI | Dark syntax fallback |
-| `"minimal-light"` | Monochrome light UI | Light syntax fallback |
+| `"tokyo-night"` | Tokyo Night Storm/Night palette | Built-in `tokyo-night` |
+| `"nord"` | Nord Polar Night & Frost palette | `nord` |
+| `"minimal-dark"` | Clean zinc monochrome dark UI | `base16-ocean.dark` |
+| `"minimal-light"` | Crisp monochrome paper UI | `InspiredGitHub` |
 
 ## Bundled syntax themes
 
 Any theme name shipped by `syntect` or `two-face` also works in `theme` and `:theme <name>` (including `base16-ocean.dark` (default), `base16-ocean.light`, `base16-eighties.dark`, `base16-mocha.dark`, `InspiredGitHub`, `Solarized (dark)`, `Solarized (light)`, `gruvbox-light`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-latte`, `dracula`, `OneHalfDark`, `OneHalfLight`, and `Monokai Extended`).
 
-On light themes (names containing `light`, or `InspiredGitHub`), jOtter automatically uses dark foreground styling for rendered math and light UI chrome (`minimal-light`).
+Every dark and light syntax theme automatically derives matching panel backgrounds, status bar, borders, mode badges, and notification colors directly from its own palette rather than falling back to generic ANSI defaults.
 
 ## Gallery
 

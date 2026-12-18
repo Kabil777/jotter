@@ -50,10 +50,7 @@ impl UiThemePreset {
             "gruvbox-dark" | "gruvbox" => Self::GruvboxDark,
             "nord" => Self::Nord,
             "minimal-dark" => Self::MinimalDark,
-            "minimal-light" | "inspiredgithub" | "gruvbox-light" | "catppuccin-latte" => {
-                Self::MinimalLight
-            }
-            n if n.contains("light") => Self::MinimalLight,
+            "minimal-light" => Self::MinimalLight,
             _ => Self::Auto,
         }
     }

@@ -236,22 +236,22 @@ impl Rendered {
 pub const COMPLETION_ROWS: usize = 12;
 
 /// Completion kinds: (2-col icon, label, icon color).
-fn kind_badge(kind: &str) -> (&'static str, &'static str, Color) {
+fn kind_badge(kind: &str, theme: &UiTheme) -> (&'static str, &'static str, Color) {
     match kind {
-        "function" | "method" => ("ƒ ", "Function", Color::Green),
-        "class" => ("◇ ", "Class", Color::Yellow),
-        "module" => ("◈ ", "Module", Color::Cyan),
-        "keyword" => ("⌘ ", "Keyword", Color::Magenta),
-        "property" => ("• ", "Property", Color::Blue),
-        "instance" | "statement" | "param" => ("𝑥 ", "Variable", Color::Blue),
+        "function" | "method" => ("ƒ ", "Function", theme.markdown),
+        "class" => ("◇ ", "Class", theme.raw),
+        "module" => ("◈ ", "Module", theme.code),
+        "keyword" => ("⌘ ", "Keyword", theme.border_visual),
+        "property" => ("• ", "Property", theme.accent),
+        "instance" | "statement" | "param" => ("𝑥 ", "Variable", theme.accent),
         // the live completer's generic kinds: blank until resolved (showing
         // "Variable" and flipping to "Function" a moment later would lie)
-        "attribute" | "variable" => ("  ", "", Color::DarkGray),
-        "path" => ("/ ", "Path", Color::Cyan),
-        "magic" => ("% ", "Magic", Color::Magenta),
-        "word" => ("Tt", "Text", Color::Yellow),
-        "snippet" => ("<>", "Snippet", Color::Red),
-        _ => ("  ", "", Color::DarkGray),
+        "attribute" | "variable" => ("  ", "", theme.muted),
+        "path" => ("/ ", "Path", theme.code),
+        "magic" => ("% ", "Magic", theme.border_visual),
+        "word" => ("Tt", "Text", theme.raw),
+        "snippet" => ("<>", "Snippet", theme.error),
+        _ => ("  ", "", theme.muted),
     }
 }
 
@@ -416,7 +416,7 @@ pub(super) fn draw_completion(
     let scrollbar = c.items.len() > shown;
     // column widths over all items (stable while scrolling)
     let name_w = c.items.iter().map(|i| i.label().width()).max().unwrap_or(0).min(MAX_NAME);
-    let kind_w = c.items.iter().map(|i| kind_badge(&i.kind).1.len()).max().unwrap_or(0);
+    let kind_w = c.items.iter().map(|i| kind_badge(&i.kind, theme).1.len()).max().unwrap_or(0);
     let kind_col_w = if kind_w > 0 { 2 + 3 + kind_w } else { 0 };
     let detail_w = c.items.iter().map(|i| i.detail.width()).max().unwrap_or(0).min(44);
     let detail_gap = if detail_w > 0 { 2 } else { 0 };
@@ -453,7 +453,7 @@ pub(super) fn draw_completion(
             let base = Style::new().bg(bg);
             let normal_name = if selected { base.add_modifier(Modifier::BOLD) } else { base };
             let hot_name = base.fg(theme.accent).add_modifier(Modifier::BOLD);
-            let (icon, kind, kind_color) = kind_badge(&item.kind);
+            let (icon, kind, kind_color) = kind_badge(&item.kind, theme);
             let name = fit(item.label(), name_w);
             let mut spans = vec![Span::styled(" ", base)];
             push_highlighted_name(
@@ -1374,7 +1374,7 @@ pub(super) fn draw_notify(
         height: h,
     };
     let bg = panel.bg;
-    let fg = theme.status_fg.unwrap_or(theme.output);
+    let fg = theme.output;
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(theme.border).bg(bg))
@@ -1392,12 +1392,12 @@ pub(super) fn draw_notify(
             Style::new().fg(level).bg(bg).add_modifier(Modifier::BOLD),
         ),
         Span::styled(" ".repeat(pad), Style::new().bg(bg)),
-        Span::styled(timestamp.to_string(), Style::new().fg(level).bg(bg)),
+        Span::styled(timestamp.to_string(), Style::new().fg(theme.muted).bg(bg)),
     ]));
     lines
         .push(Line::styled("─".repeat(inner.width as usize), Style::new().fg(theme.border).bg(bg)));
     for line in body_rows {
         lines.push(line.style(Style::new().fg(fg).bg(bg)));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines).style(Style::new().fg(fg).bg(bg)), inner);
 }

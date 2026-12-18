@@ -169,12 +169,102 @@ static BUNDLED_SYNTAXES: std::sync::OnceLock<SyntaxSet> = std::sync::OnceLock::n
 static DEFAULT_THEMES: std::sync::OnceLock<ThemeSet> = std::sync::OnceLock::new();
 static EXTRA_THEMES: std::sync::OnceLock<two_face::theme::EmbeddedLazyThemeSet> =
     std::sync::OnceLock::new();
+static TOKYO_NIGHT_THEME: std::sync::OnceLock<Theme> = std::sync::OnceLock::new();
 
-pub(crate) fn resolve_syntax_theme(name: &str) -> Theme {
+const TOKYO_NIGHT_TMTHEME: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>name</key><string>Tokyo Night</string>
+  <key>settings</key>
+  <array>
+    <dict>
+      <key>settings</key>
+      <dict>
+        <key>background</key><string>#1a1b26</string>
+        <key>foreground</key><string>#c0caf5</string>
+        <key>caret</key><string>#c0caf5</string>
+        <key>selection</key><string>#283457</string>
+        <key>lineHighlight</key><string>#24283b</string>
+      </dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>comment, punctuation.definition.comment</string>
+      <key>settings</key><dict><key>foreground</key><string>#565f89</string><key>fontStyle</key><string>italic</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>string, constant.other.symbol</string>
+      <key>settings</key><dict><key>foreground</key><string>#9ece6a</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>constant.numeric, constant.language, constant.character</string>
+      <key>settings</key><dict><key>foreground</key><string>#ff9e64</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>keyword, storage.type, storage.modifier, keyword.control</string>
+      <key>settings</key><dict><key>foreground</key><string>#bb9af7</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>keyword.operator, punctuation.accessor</string>
+      <key>settings</key><dict><key>foreground</key><string>#89ddff</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>entity.name.function, support.function, meta.function-call</string>
+      <key>settings</key><dict><key>foreground</key><string>#7aa2f7</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>entity.name.type, entity.name.class, support.type, support.class</string>
+      <key>settings</key><dict><key>foreground</key><string>#2ac3de</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>variable.parameter, variable.other.member</string>
+      <key>settings</key><dict><key>foreground</key><string>#e0af68</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>variable.language</string>
+      <key>settings</key><dict><key>foreground</key><string>#f7768e</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>invalid, invalid.illegal, markup.deleted</string>
+      <key>settings</key><dict><key>foreground</key><string>#f7768e</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>markup.heading</string>
+      <key>settings</key><dict><key>foreground</key><string>#7aa2f7</string><key>fontStyle</key><string>bold</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>markup.bold</string>
+      <key>settings</key><dict><key>foreground</key><string>#ff9e64</string><key>fontStyle</key><string>bold</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>markup.italic</string>
+      <key>settings</key><dict><key>foreground</key><string>#bb9af7</string><key>fontStyle</key><string>italic</string></dict>
+    </dict>
+    <dict>
+      <key>scope</key><string>markup.raw, markup.inline.raw</string>
+      <key>settings</key><dict><key>foreground</key><string>#73daca</string></dict>
+    </dict>
+  </array>
+</dict>
+</plist>
+"##;
+
+pub(crate) fn find_syntax_theme(name: &str) -> Option<Theme> {
     use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
+    let lower = name.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "tokyo-night" | "tokyonight") {
+        return Some(
+            TOKYO_NIGHT_THEME
+                .get_or_init(|| {
+                    let mut cur = std::io::Cursor::new(TOKYO_NIGHT_TMTHEME.as_bytes());
+                    ThemeSet::load_from_reader(&mut cur).expect("bundled Tokyo Night theme")
+                })
+                .clone(),
+        );
+    }
     let extra = EXTRA_THEMES.get_or_init(two_face::theme::extra);
-    let alias = match name.trim().to_ascii_lowercase().as_str() {
+    let alias = match lower.as_str() {
         "gruvbox" | "gruvbox-dark" => Some(EmbeddedThemeName::GruvboxDark),
         "gruvbox-light" => Some(EmbeddedThemeName::GruvboxLight),
         "catppuccin-mocha" | "catppuccin" => Some(EmbeddedThemeName::CatppuccinMocha),
@@ -186,15 +276,31 @@ pub(crate) fn resolve_syntax_theme(name: &str) -> Theme {
         _ => None,
     };
     if let Some(id) = alias {
-        return extra.get(id).clone();
+        return Some(extra.get(id).clone());
     }
     if let Some(&id) =
         EmbeddedLazyThemeSet::theme_names().iter().find(|t| t.as_name().eq_ignore_ascii_case(name))
     {
-        return extra.get(id).clone();
+        return Some(extra.get(id).clone());
     }
     let themes = &DEFAULT_THEMES.get_or_init(ThemeSet::load_defaults).themes;
-    themes.get(name).or_else(|| themes.get("base16-ocean.dark")).expect("bundled theme").clone()
+    let mapped = match lower.as_str() {
+        "minimal-light" => "InspiredGitHub",
+        "minimal-dark" => "base16-ocean.dark",
+        _ => name,
+    };
+    themes.get(mapped).cloned()
+}
+
+pub(crate) fn resolve_syntax_theme(name: &str) -> Theme {
+    find_syntax_theme(name).unwrap_or_else(|| {
+        DEFAULT_THEMES
+            .get_or_init(ThemeSet::load_defaults)
+            .themes
+            .get("base16-ocean.dark")
+            .expect("bundled theme")
+            .clone()
+    })
 }
 
 /// Code grammars: syntect's own set plus bat's (Julia, TOML, TypeScript, ...),

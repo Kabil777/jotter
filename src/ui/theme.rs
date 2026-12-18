@@ -39,33 +39,33 @@ impl UiTheme {
     pub fn from_preset(preset: UiThemePreset) -> Self {
         match preset {
             UiThemePreset::Auto => Self {
-                accent: Color::Cyan,
-                border: Color::DarkGray,
-                border_active: Color::Cyan,
-                border_visual: Color::Blue,
-                code: Color::Cyan,
-                markdown: Color::Magenta,
-                raw: Color::Yellow,
-                output: Color::White,
-                stderr: Color::Red,
-                error: Color::Red,
+                accent: Color::Rgb(0x7c, 0xa8, 0xb8),
+                border: Color::Rgb(0x43, 0x4c, 0x5e),
+                border_active: Color::Rgb(0x7c, 0xa8, 0xb8),
+                border_visual: Color::Rgb(0x9b, 0x8d, 0xba),
+                code: Color::Rgb(0x7c, 0xa8, 0xb8),
+                markdown: Color::Rgb(0x8f, 0xbe, 0x8c),
+                raw: Color::Rgb(0xd9, 0xb2, 0x6f),
+                output: Color::Rgb(0xd8, 0xde, 0xe9),
+                stderr: Color::Rgb(0xd9, 0x8c, 0x6c),
+                error: Color::Rgb(0xcf, 0x6a, 0x6a),
                 warn: Color::Rgb(0x9e, 0xad, 0xbc),
-                muted: Color::DarkGray,
-                status_bg: None,
-                status_fg: None,
-                badge_fg: Color::Black,
-                mark: Color::Yellow,
-                panel_bg: None,
-                panel_sel: None,
-                mode_view: Color::Cyan,
-                mode_insert: Color::Green,
-                mode_visual: Color::Magenta,
-                mode_replace: Color::Red,
-                mode_normal: Color::Yellow,
-                mode_pending: Color::Yellow,
-                kernel_idle: Color::Green,
-                kernel_busy: Color::Yellow,
-                kernel_none: Color::DarkGray,
+                muted: Color::Rgb(0x78, 0x82, 0x94),
+                status_bg: Some(Color::Rgb(0x28, 0x2d, 0x38)),
+                status_fg: Some(Color::Rgb(0xd8, 0xde, 0xe9)),
+                badge_fg: Color::Rgb(0x1c, 0x20, 0x28),
+                mark: Color::Rgb(0xd9, 0xb2, 0x6f),
+                panel_bg: Some(Color::Rgb(0x22, 0x26, 0x2f)),
+                panel_sel: Some(Color::Rgb(0x36, 0x3d, 0x4d)),
+                mode_view: Color::Rgb(0x7c, 0xa8, 0xb8),
+                mode_insert: Color::Rgb(0x8f, 0xbe, 0x8c),
+                mode_visual: Color::Rgb(0x9b, 0x8d, 0xba),
+                mode_replace: Color::Rgb(0xcf, 0x6a, 0x6a),
+                mode_normal: Color::Rgb(0xd9, 0xb2, 0x6f),
+                mode_pending: Color::Rgb(0xd9, 0x8c, 0x6c),
+                kernel_idle: Color::Rgb(0x8f, 0xbe, 0x8c),
+                kernel_busy: Color::Rgb(0xd9, 0xb2, 0x6f),
+                kernel_none: Color::Rgb(0x78, 0x82, 0x94),
             },
             UiThemePreset::CatppuccinMocha => Self {
                 accent: Color::Rgb(0x89, 0xb4, 0xfa),        // Blue
@@ -73,19 +73,19 @@ impl UiTheme {
                 border_active: Color::Rgb(0x89, 0xb4, 0xfa), // Blue
                 border_visual: Color::Rgb(0xb4, 0xbe, 0xfe), // Lavender
                 code: Color::Rgb(0x89, 0xb4, 0xfa),          // Blue
-                markdown: Color::Rgb(0xcb, 0xa6, 0xf7),      // Mauve
+                markdown: Color::Rgb(0xa6, 0xe3, 0xa1),      // Green
                 raw: Color::Rgb(0xf9, 0xe2, 0xaf),           // Yellow
-                output: Color::Rgb(0xcd, 0xd6, 0xf4),        // Text (white)
+                output: Color::Rgb(0xcd, 0xd6, 0xf4),        // Text
                 stderr: Color::Rgb(0xfa, 0xb3, 0x87),        // Peach
                 error: Color::Rgb(0xf3, 0x8b, 0xa8),         // Red
                 warn: Color::Rgb(0xa6, 0xad, 0xc8),          // Subtext0
-                muted: Color::Rgb(0x6c, 0x70, 0x86),         // Overlay0
-                status_bg: Some(Color::Rgb(0x18, 0x18, 0x25)),
+                muted: Color::Rgb(0x7f, 0x84, 0x9c),         // Overlay1
+                status_bg: Some(Color::Rgb(0x29, 0x2a, 0x3c)),
                 status_fg: Some(Color::Rgb(0xcd, 0xd6, 0xf4)),
                 badge_fg: Color::Rgb(0x11, 0x11, 0x1b),
                 mark: Color::Rgb(0xf9, 0xe2, 0xaf),
                 panel_bg: Some(Color::Rgb(0x1e, 0x1e, 0x2e)),
-                panel_sel: Some(Color::Rgb(0x31, 0x32, 0x44)),
+                panel_sel: Some(Color::Rgb(0x3b, 0x3d, 0x52)),
                 mode_view: Color::Rgb(0x89, 0xb4, 0xfa),
                 mode_insert: Color::Rgb(0xa6, 0xe3, 0xa1),
                 mode_visual: Color::Rgb(0xcb, 0xa6, 0xf7),
@@ -94,27 +94,27 @@ impl UiTheme {
                 mode_pending: Color::Rgb(0xfa, 0xb3, 0x87),
                 kernel_idle: Color::Rgb(0xa6, 0xe3, 0xa1),
                 kernel_busy: Color::Rgb(0xf9, 0xe2, 0xaf),
-                kernel_none: Color::Rgb(0x6c, 0x70, 0x86),
+                kernel_none: Color::Rgb(0x7f, 0x84, 0x9c),
             },
             UiThemePreset::TokyoNight => Self {
                 accent: Color::Rgb(0x7a, 0xa2, 0xf7),
                 border: Color::Rgb(0x3b, 0x42, 0x61),
                 border_active: Color::Rgb(0x7a, 0xa2, 0xf7),
                 border_visual: Color::Rgb(0xbb, 0x9a, 0xf7),
-                code: Color::Rgb(0x7d, 0xcf, 0xff),
-                markdown: Color::Rgb(0xbb, 0x9a, 0xf7),
+                code: Color::Rgb(0x7a, 0xa2, 0xf7),
+                markdown: Color::Rgb(0x73, 0xda, 0xca),
                 raw: Color::Rgb(0xe0, 0xaf, 0x68),
                 output: Color::Rgb(0xc0, 0xca, 0xf5),
                 stderr: Color::Rgb(0xff, 0x9e, 0x64),
                 error: Color::Rgb(0xf7, 0x76, 0x8e),
                 warn: Color::Rgb(0x9a, 0xa5, 0xce),
-                muted: Color::Rgb(0x56, 0x5f, 0x89),
-                status_bg: Some(Color::Rgb(0x16, 0x16, 0x1e)),
+                muted: Color::Rgb(0x73, 0x7a, 0xa2),
+                status_bg: Some(Color::Rgb(0x24, 0x28, 0x3b)),
                 status_fg: Some(Color::Rgb(0xc0, 0xca, 0xf5)),
                 badge_fg: Color::Rgb(0x15, 0x16, 0x1e),
                 mark: Color::Rgb(0xe0, 0xaf, 0x68),
                 panel_bg: Some(Color::Rgb(0x1a, 0x1b, 0x26)),
-                panel_sel: Some(Color::Rgb(0x28, 0x34, 0x57)),
+                panel_sel: Some(Color::Rgb(0x33, 0x39, 0x52)),
                 mode_view: Color::Rgb(0x7a, 0xa2, 0xf7),
                 mode_insert: Color::Rgb(0x9e, 0xce, 0x6a),
                 mode_visual: Color::Rgb(0xbb, 0x9a, 0xf7),
@@ -123,7 +123,7 @@ impl UiTheme {
                 mode_pending: Color::Rgb(0xff, 0x9e, 0x64),
                 kernel_idle: Color::Rgb(0x9e, 0xce, 0x6a),
                 kernel_busy: Color::Rgb(0xe0, 0xaf, 0x68),
-                kernel_none: Color::Rgb(0x56, 0x5f, 0x89),
+                kernel_none: Color::Rgb(0x73, 0x7a, 0xa2),
             },
             UiThemePreset::GruvboxDark => Self {
                 accent: Color::Rgb(0x83, 0xa5, 0x98),
@@ -160,18 +160,18 @@ impl UiTheme {
                 border_active: Color::Rgb(0x88, 0xc0, 0xd0),
                 border_visual: Color::Rgb(0x81, 0xa1, 0xc1),
                 code: Color::Rgb(0x88, 0xc0, 0xd0),
-                markdown: Color::Rgb(0xb4, 0x8e, 0xad),
+                markdown: Color::Rgb(0xa3, 0xbe, 0x8c),
                 raw: Color::Rgb(0xeb, 0xcb, 0x8b),
                 output: Color::Rgb(0xec, 0xef, 0xf4),
                 stderr: Color::Rgb(0xd0, 0x87, 0x70),
                 error: Color::Rgb(0xbf, 0x61, 0x6a),
                 warn: Color::Rgb(0xb8, 0xc2, 0xd1),
-                muted: Color::Rgb(0x61, 0x6e, 0x88),
-                status_bg: Some(Color::Rgb(0x2e, 0x34, 0x40)),
+                muted: Color::Rgb(0x7b, 0x88, 0xa1),
+                status_bg: Some(Color::Rgb(0x3b, 0x42, 0x52)),
                 status_fg: Some(Color::Rgb(0xec, 0xef, 0xf4)),
                 badge_fg: Color::Rgb(0x2e, 0x34, 0x40),
                 mark: Color::Rgb(0xeb, 0xcb, 0x8b),
-                panel_bg: Some(Color::Rgb(0x3b, 0x42, 0x52)),
+                panel_bg: Some(Color::Rgb(0x2e, 0x34, 0x40)),
                 panel_sel: Some(Color::Rgb(0x43, 0x4c, 0x5e)),
                 mode_view: Color::Rgb(0x88, 0xc0, 0xd0),
                 mode_insert: Color::Rgb(0xa3, 0xbe, 0x8c),
@@ -181,65 +181,65 @@ impl UiTheme {
                 mode_pending: Color::Rgb(0xd0, 0x87, 0x70),
                 kernel_idle: Color::Rgb(0xa3, 0xbe, 0x8c),
                 kernel_busy: Color::Rgb(0xeb, 0xcb, 0x8b),
-                kernel_none: Color::Rgb(0x61, 0x6e, 0x88),
+                kernel_none: Color::Rgb(0x7b, 0x88, 0xa1),
             },
             UiThemePreset::MinimalDark => Self {
-                accent: Color::White,
-                border: Color::Rgb(0x44, 0x44, 0x44),
-                border_active: Color::White,
-                border_visual: Color::Rgb(0x99, 0x99, 0x99),
-                code: Color::White,
-                markdown: Color::Gray,
-                raw: Color::Gray,
-                output: Color::White,
-                stderr: Color::LightRed,
-                error: Color::Red,
-                warn: Color::Rgb(0x9e, 0xad, 0xbc),
-                muted: Color::DarkGray,
-                status_bg: None,
-                status_fg: None,
-                badge_fg: Color::Black,
-                mark: Color::White,
-                panel_bg: Some(Color::Rgb(0x1c, 0x1c, 0x1c)),
-                panel_sel: Some(Color::Rgb(0x30, 0x30, 0x30)),
-                mode_view: Color::White,
-                mode_insert: Color::Green,
-                mode_visual: Color::Gray,
-                mode_replace: Color::Red,
-                mode_normal: Color::Gray,
-                mode_pending: Color::Gray,
-                kernel_idle: Color::Green,
-                kernel_busy: Color::Yellow,
-                kernel_none: Color::DarkGray,
+                accent: Color::Rgb(0xd4, 0xd4, 0xd8),
+                border: Color::Rgb(0x3f, 0x3f, 0x46),
+                border_active: Color::Rgb(0xd4, 0xd4, 0xd8),
+                border_visual: Color::Rgb(0xa1, 0xa1, 0xaa),
+                code: Color::Rgb(0xd4, 0xd4, 0xd8),
+                markdown: Color::Rgb(0xa1, 0xa1, 0xaa),
+                raw: Color::Rgb(0xa1, 0xa1, 0xaa),
+                output: Color::Rgb(0xe4, 0xe4, 0xe7),
+                stderr: Color::Rgb(0xfb, 0x92, 0x3c),
+                error: Color::Rgb(0xf8, 0x71, 0x71),
+                warn: Color::Rgb(0x9c, 0xa3, 0xaf),
+                muted: Color::Rgb(0x71, 0x71, 0x7a),
+                status_bg: Some(Color::Rgb(0x27, 0x27, 0x2a)),
+                status_fg: Some(Color::Rgb(0xe4, 0xe4, 0xe7)),
+                badge_fg: Color::Rgb(0x18, 0x18, 0x1b),
+                mark: Color::Rgb(0xf4, 0xf4, 0xf5),
+                panel_bg: Some(Color::Rgb(0x1c, 0x1c, 0x1e)),
+                panel_sel: Some(Color::Rgb(0x38, 0x38, 0x3d)),
+                mode_view: Color::Rgb(0xd4, 0xd4, 0xd8),
+                mode_insert: Color::Rgb(0x86, 0xef, 0xac),
+                mode_visual: Color::Rgb(0xa1, 0xa1, 0xaa),
+                mode_replace: Color::Rgb(0xfc, 0xa5, 0xa5),
+                mode_normal: Color::Rgb(0xd4, 0xd4, 0xd8),
+                mode_pending: Color::Rgb(0xa1, 0xa1, 0xaa),
+                kernel_idle: Color::Rgb(0x86, 0xef, 0xac),
+                kernel_busy: Color::Rgb(0xfd, 0xe0, 0x47),
+                kernel_none: Color::Rgb(0x71, 0x71, 0x7a),
             },
             UiThemePreset::MinimalLight => Self {
-                accent: Color::Black,
-                border: Color::Rgb(0xb0, 0xb0, 0xb0),
-                border_active: Color::Black,
-                border_visual: Color::DarkGray,
-                code: Color::Black,
-                markdown: Color::DarkGray,
-                raw: Color::DarkGray,
-                output: Color::Black,
-                stderr: Color::Red,
-                error: Color::Red,
-                warn: Color::Rgb(0x5c, 0x67, 0x73),
-                muted: Color::Gray,
-                status_bg: None,
-                status_fg: None,
-                badge_fg: Color::White,
-                mark: Color::Black,
-                panel_bg: Some(Color::Rgb(0xee, 0xee, 0xee)),
-                panel_sel: Some(Color::Rgb(0xd8, 0xd8, 0xd8)),
-                mode_view: Color::Black,
-                mode_insert: Color::Green,
-                mode_visual: Color::DarkGray,
-                mode_replace: Color::Red,
-                mode_normal: Color::DarkGray,
-                mode_pending: Color::DarkGray,
-                kernel_idle: Color::Green,
-                kernel_busy: Color::Yellow,
-                kernel_none: Color::Gray,
+                accent: Color::Rgb(0x27, 0x27, 0x2a),
+                border: Color::Rgb(0xc4, 0xc4, 0xcc),
+                border_active: Color::Rgb(0x3f, 0x3f, 0x46),
+                border_visual: Color::Rgb(0x52, 0x52, 0x5b),
+                code: Color::Rgb(0x27, 0x27, 0x2a),
+                markdown: Color::Rgb(0x52, 0x52, 0x5b),
+                raw: Color::Rgb(0x71, 0x71, 0x7a),
+                output: Color::Rgb(0x18, 0x18, 0x1b),
+                stderr: Color::Rgb(0xea, 0x58, 0x0c),
+                error: Color::Rgb(0xdc, 0x26, 0x26),
+                warn: Color::Rgb(0x64, 0x74, 0x8b),
+                muted: Color::Rgb(0x71, 0x71, 0x7a),
+                status_bg: Some(Color::Rgb(0xe4, 0xe4, 0xe7)),
+                status_fg: Some(Color::Rgb(0x18, 0x18, 0x1b)),
+                badge_fg: Color::Rgb(0xfa, 0xfa, 0xfa),
+                mark: Color::Rgb(0x27, 0x27, 0x2a),
+                panel_bg: Some(Color::Rgb(0xf4, 0xf4, 0xf5)),
+                panel_sel: Some(Color::Rgb(0xd4, 0xd4, 0xd8)),
+                mode_view: Color::Rgb(0x3f, 0x3f, 0x46),
+                mode_insert: Color::Rgb(0x15, 0x80, 0x3d),
+                mode_visual: Color::Rgb(0x6d, 0x28, 0xd9),
+                mode_replace: Color::Rgb(0xdc, 0x26, 0x26),
+                mode_normal: Color::Rgb(0x52, 0x52, 0x5b),
+                mode_pending: Color::Rgb(0x71, 0x71, 0x7a),
+                kernel_idle: Color::Rgb(0x15, 0x80, 0x3d),
+                kernel_busy: Color::Rgb(0xb4, 0x53, 0x09),
+                kernel_none: Color::Rgb(0xa1, 0xa1, 0xaa),
             },
         }
     }
@@ -264,22 +264,87 @@ impl UiTheme {
                 Color::Rgb(ch(bg.r, to.0), ch(bg.g, to.1), ch(bg.b, to.2))
             };
             let target = if light { (0, 0, 0) } else { (255, 255, 255) };
+            let fg_rgb = (fg.r, fg.g, fg.b);
+            let bg_rgb = (bg.r, bg.g, bg.b);
             let fg_col = Color::Rgb(fg.r, fg.g, fg.b);
-            let accent = syntax
-                .settings
-                .caret
-                .or(syntax.settings.accent)
-                .map_or(t.accent, |c| Color::Rgb(c.r, c.g, c.b));
-            t.accent = accent;
-            t.border_active = accent;
-            t.mode_view = accent;
-            t.border = mix((fg.r, fg.g, fg.b), 0.25);
-            t.muted = mix((fg.r, fg.g, fg.b), 0.45);
-            t.status_bg = Some(mix(target, 0.06));
+
+            let fn_col = extract_scope_color(
+                syntax,
+                &[
+                    "entity.name.function",
+                    "support.function",
+                    "entity.name.type",
+                    "variable.function",
+                ],
+                fg_rgb,
+                bg_rgb,
+            )
+            .or_else(|| syntax.settings.accent.map(|c| Color::Rgb(c.r, c.g, c.b)))
+            .unwrap_or(if light { Color::Rgb(0x2b, 0x5b, 0x84) } else { t.accent });
+            let kw_col = extract_scope_color(
+                syntax,
+                &["keyword.control", "keyword", "storage.type", "storage"],
+                fg_rgb,
+                bg_rgb,
+            )
+            .unwrap_or(if light {
+                Color::Rgb(0x6d, 0x28, 0xd9)
+            } else {
+                t.border_visual
+            });
+            let str_col = extract_scope_color(
+                syntax,
+                &["string.quoted", "string", "markup.inserted"],
+                fg_rgb,
+                bg_rgb,
+            )
+            .unwrap_or(if light { Color::Rgb(0x15, 0x80, 0x3d) } else { t.markdown });
+            let const_col = extract_scope_color(
+                syntax,
+                &["constant.numeric", "constant.language", "constant", "entity.name.class"],
+                fg_rgb,
+                bg_rgb,
+            )
+            .unwrap_or(if light { Color::Rgb(0xb4, 0x53, 0x09) } else { t.raw });
+            let err_col = extract_scope_color(
+                syntax,
+                &["invalid.illegal", "invalid", "markup.deleted"],
+                fg_rgb,
+                bg_rgb,
+            )
+            .unwrap_or(if light {
+                Color::Rgb(0xdc, 0x26, 0x26)
+            } else {
+                Color::Rgb(0xe0, 0x6c, 0x75)
+            });
+
+            t.accent = fn_col;
+            t.border_active = fn_col;
+            t.border_visual = const_col;
+            t.code = fn_col;
+            t.markdown = str_col;
+            t.raw = const_col;
+            t.output = fg_col;
+            t.error = err_col;
+            t.stderr = const_col;
+            t.mark = const_col;
+            t.border = mix(fg_rgb, 0.22);
+            t.muted = mix(fg_rgb, if light { 0.48 } else { 0.50 });
+            t.warn = mix(fg_rgb, if light { 0.55 } else { 0.62 });
+            t.status_bg = Some(mix(target, 0.08));
             t.status_fg = Some(fg_col);
             t.badge_fg = Color::Rgb(bg.r, bg.g, bg.b);
-            t.panel_bg = Some(mix(target, 0.08));
-            t.panel_sel = Some(mix(target, 0.18));
+            t.panel_bg = Some(mix(target, 0.04));
+            t.panel_sel = Some(mix(target, if light { 0.14 } else { 0.16 }));
+            t.mode_view = fn_col;
+            t.mode_insert = str_col;
+            t.mode_visual = kw_col;
+            t.mode_replace = err_col;
+            t.mode_normal = const_col;
+            t.mode_pending = const_col;
+            t.kernel_idle = str_col;
+            t.kernel_busy = const_col;
+            t.kernel_none = t.muted;
         }
         Self::apply_overrides(t, colors)
     }
@@ -314,6 +379,38 @@ impl UiTheme {
         apply_opt(&mut t.panel_sel, &colors.panel_sel);
         t
     }
+}
+
+/// Pick the best-matching foreground color from a `.tmTheme` for any of `candidates`,
+/// skipping plain base foreground/background colors so derived accents have real chroma.
+fn extract_scope_color(
+    syntax: &syntect::highlighting::Theme,
+    candidates: &[&str],
+    base_fg: (u8, u8, u8),
+    base_bg: (u8, u8, u8),
+) -> Option<Color> {
+    use std::str::FromStr;
+    use syntect::parsing::ScopeStack;
+
+    for pat in candidates {
+        let Ok(stack) = ScopeStack::from_str(pat) else { continue };
+        let mut best: Option<(_, syntect::highlighting::Color)> = None;
+        for item in &syntax.scopes {
+            let Some(fg) = item.style.foreground else { continue };
+            if (fg.r, fg.g, fg.b) == base_fg || (fg.r, fg.g, fg.b) == base_bg {
+                continue;
+            }
+            if let Some(power) = item.scope.does_match(stack.as_slice())
+                && best.is_none_or(|(b, _)| power > b)
+            {
+                best = Some((power, fg));
+            }
+        }
+        if let Some((_, c)) = best {
+            return Some(Color::Rgb(c.r, c.g, c.b));
+        }
+    }
+    None
 }
 
 /// Parse `#rrggbb` hex or named terminal colors.
