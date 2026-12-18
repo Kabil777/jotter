@@ -365,6 +365,22 @@ async fn run(
             _ = sigterm.recv() => app.on_signal("SIGTERM"),
             _ = sighup.recv() => app.on_signal("SIGHUP"),
             _ = sigint.recv() => app.on_signal("SIGINT"),
+            // auto-dismiss the top-right notification toast cleanly after 4s
+            _ = async {
+                match app.notify_at {
+                    Some(at) => {
+                        tokio::time::sleep_until(
+                            tokio::time::Instant::from_std(at)
+                                + std::time::Duration::from_secs(4),
+                        )
+                        .await
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                app.message = None;
+                app.notify_at = None;
+            }
             // fallback for terminals without focus events, then the sidecar
             _ = autosave.tick() => {
                 app.check_disk();

@@ -26,8 +26,11 @@ pub(super) fn modal(
     let dim = Style::new().fg(theme.border);
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(dim)
+        .border_style(theme.panel_bg.map_or(dim, |bg| dim.bg(bg)))
         .padding(Padding::horizontal(1));
+    if let Some(bg) = theme.panel_bg {
+        block = block.style(Style::new().bg(bg));
+    }
     if !title.is_empty() {
         block = block.title(Span::styled(
             format!(" {title} "),
@@ -1203,7 +1206,8 @@ pub(super) fn draw_prefix_hint(
 
     let key_style = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let group_style = Style::new().fg(theme.markdown).add_modifier(Modifier::BOLD);
-    let desc_style_for = |d: &str| if d.starts_with('+') { group_style } else { Style::default() };
+    let text_style = Style::new().fg(theme.status_fg.unwrap_or(theme.output));
+    let desc_style_for = |d: &str| if d.starts_with('+') { group_style } else { text_style };
     let sep_style = Style::new().fg(theme.muted);
 
     let key_w = entries.iter().map(|(k, _)| k.width()).max().unwrap_or(1);
@@ -1254,5 +1258,94 @@ pub(super) fn draw_prefix_hint(
     let y = body.y + body.height.saturating_sub(h);
     let area = Rect { x, y, width: w, height: h };
     let inner = modal(frame, area, &title, hint, theme);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+/// Top-right `nvim-notify`-style floating notification toast for `app.message`.
+pub(super) fn draw_notify(
+    frame: &mut Frame,
+    msg: &str,
+    timestamp: &str,
+    body: Rect,
+    panel: &Panel,
+    theme: &UiTheme,
+) {
+    use ratatui::widgets::{Block, BorderType, Clear, Padding};
+
+    if msg.is_empty() || body.width < 24 || body.height < 6 {
+        return;
+    }
+    let lower = msg.to_ascii_lowercase();
+    let (icon, title, level) = if lower.contains("failed")
+        || lower.contains("error")
+        || lower.contains("lost")
+        || lower.contains("not found")
+        || lower.contains("unreadable")
+        || lower.contains("invalid")
+        || lower.contains("cannot")
+    {
+        (" ", "Error", theme.error)
+    } else if lower.contains("warn")
+        || lower.contains("ignored")
+        || lower.contains("cancelled")
+        || lower.contains("no ")
+        || lower.contains("changed on disk")
+        || lower.contains("discarded")
+        || lower.contains("busy")
+    {
+        (" ", "Warning", theme.raw)
+    } else {
+        (" ", "Messages", theme.mode_insert)
+    };
+
+    let head_left_w = icon.width() + title.width();
+    let time_w = if timestamp.is_empty() { 0 } else { timestamp.width() + 2 };
+    let max_content = body.width.saturating_sub(6).min(52) as usize;
+    let wrap_w = max_content.max(16);
+    let msg_lines: Vec<Line<'static>> = msg.lines().map(|l| Line::raw(l.to_string())).collect();
+    let wrapped = wrap_lines(&msg_lines, wrap_w as u16);
+    let body_rows: Vec<Line<'static>> = wrapped.rows.into_iter().take(6).collect();
+    let msg_w = body_rows.iter().map(Line::width).max().unwrap_or(0);
+    let inner_w = msg_w.max(head_left_w + time_w).min(max_content).max(head_left_w);
+    let w = (inner_w as u16 + 4).min(body.width);
+    // 2 borders + 1 header row + 1 divider row + body lines
+    let h = (body_rows.len() as u16 + 4).min(body.height);
+    if w < 12 || h < 5 {
+        return;
+    }
+    let margin_x = u16::from(body.width >= w + 2);
+    let offset_y = u16::from(body.height > h + 2);
+    let area = Rect {
+        x: body.x + body.width.saturating_sub(w + margin_x),
+        y: body.y + offset_y,
+        width: w,
+        height: h,
+    };
+    let bg = panel.bg;
+    let fg = theme.status_fg.unwrap_or(theme.output);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(level).bg(bg))
+        .style(Style::new().bg(bg))
+        .padding(Padding::horizontal(1));
+    let inner = block.inner(area);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+
+    let pad = (inner.width as usize).saturating_sub(head_left_w + timestamp.width());
+    let mut lines = Vec::with_capacity(body_rows.len() + 2);
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{icon}{title}"),
+            Style::new().fg(level).bg(bg).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ".repeat(pad), Style::new().bg(bg)),
+        Span::styled(timestamp.to_string(), Style::new().fg(level).bg(bg)),
+    ]));
+    lines
+        .push(Line::styled("─".repeat(inner.width as usize), Style::new().fg(theme.border).bg(bg)));
+    for line in body_rows {
+        lines.push(line.style(Style::new().fg(fg).bg(bg)));
+    }
     frame.render_widget(Paragraph::new(lines), inner);
 }

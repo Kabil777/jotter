@@ -389,8 +389,10 @@ pub struct App {
     pub path: PathBuf,
     pub selected: usize,
     pub should_quit: bool,
-    /// One-shot status message.
+    /// One-shot status message (shown in the top-right notification toast).
     pub message: Option<String>,
+    pub notify_at: Option<std::time::Instant>,
+    pub notify_time: String,
     /// The terminal speaks the kitty keyboard protocol (Shift+Enter works).
     pub keyboard_protocol: bool,
     pub dirty: bool,
@@ -520,6 +522,8 @@ impl App {
             selected: 0,
             should_quit: false,
             message: None,
+            notify_at: None,
+            notify_time: String::new(),
             keyboard_protocol: false,
             dirty: false,
             editor: None,

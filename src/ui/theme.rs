@@ -138,9 +138,9 @@ impl UiTheme {
                 error: Color::Rgb(0xfb, 0x49, 0x34),
                 warn: Color::Rgb(0x9e, 0xad, 0xbc),
                 muted: Color::Rgb(0x92, 0x83, 0x74),
-                status_bg: Some(Color::Rgb(0x1d, 0x20, 0x21)),
+                status_bg: Some(Color::Rgb(0x32, 0x30, 0x2f)),
                 status_fg: Some(Color::Rgb(0xeb, 0xdb, 0xb2)),
-                badge_fg: Color::Rgb(0x1d, 0x20, 0x21),
+                badge_fg: Color::Rgb(0x28, 0x28, 0x28),
                 mark: Color::Rgb(0xfa, 0xbd, 0x2f),
                 panel_bg: Some(Color::Rgb(0x28, 0x28, 0x28)),
                 panel_sel: Some(Color::Rgb(0x3c, 0x38, 0x36)),
@@ -244,8 +244,47 @@ impl UiTheme {
         }
     }
 
+    #[cfg(test)]
     pub fn resolve(preset: UiThemePreset, colors: &UiColors) -> Self {
+        Self::apply_overrides(Self::from_preset(preset), colors)
+    }
+
+    pub fn resolve_with_syntax(
+        preset: UiThemePreset,
+        syntax: &syntect::highlighting::Theme,
+        colors: &UiColors,
+    ) -> Self {
         let mut t = Self::from_preset(preset);
+        if preset == UiThemePreset::Auto
+            && let (Some(bg), Some(fg)) = (syntax.settings.background, syntax.settings.foreground)
+        {
+            let light = (bg.r as u32 * 299 + bg.g as u32 * 587 + bg.b as u32 * 114) / 1000 > 128;
+            let mix = |to: (u8, u8, u8), factor: f32| -> Color {
+                let ch = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * factor) as u8;
+                Color::Rgb(ch(bg.r, to.0), ch(bg.g, to.1), ch(bg.b, to.2))
+            };
+            let target = if light { (0, 0, 0) } else { (255, 255, 255) };
+            let fg_col = Color::Rgb(fg.r, fg.g, fg.b);
+            let accent = syntax
+                .settings
+                .caret
+                .or(syntax.settings.accent)
+                .map_or(t.accent, |c| Color::Rgb(c.r, c.g, c.b));
+            t.accent = accent;
+            t.border_active = accent;
+            t.mode_view = accent;
+            t.border = mix((fg.r, fg.g, fg.b), 0.25);
+            t.muted = mix((fg.r, fg.g, fg.b), 0.45);
+            t.status_bg = Some(mix(target, 0.06));
+            t.status_fg = Some(fg_col);
+            t.badge_fg = Color::Rgb(bg.r, bg.g, bg.b);
+            t.panel_bg = Some(mix(target, 0.08));
+            t.panel_sel = Some(mix(target, 0.18));
+        }
+        Self::apply_overrides(t, colors)
+    }
+
+    fn apply_overrides(mut t: Self, colors: &UiColors) -> Self {
         let apply = |slot: &mut Color, val: &Option<String>| {
             if let Some(c) = val.as_deref().and_then(parse_color) {
                 *slot = c;

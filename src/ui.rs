@@ -35,7 +35,8 @@ pub use cache::{Rendered, is_latex_raw, notebook_language, output_image_bytes, o
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_image_popup, draw_kernels, draw_logs,
-    draw_output_menu, draw_output_view, draw_pager, draw_prefix_hint, draw_signature, draw_stdin,
+    draw_notify, draw_output_menu, draw_output_view, draw_pager, draw_prefix_hint, draw_signature,
+    draw_stdin,
 };
 
 const OUTPUT_STYLE: Style = Style::new();
@@ -418,15 +419,35 @@ impl FrameLayout {
     }
 }
 
-pub fn draw(frame: &mut Frame, app: &mut App) {
-    // one chokepoint sends every status message to the log (viewer: L)
-    if let Some(m) = &app.message
-        && app.logged_status.as_ref() != Some(m)
-    {
-        log::info!(target: "status", "{m}");
-        app.logged_status = Some(m.clone());
+fn local_hhmmss() -> String {
+    let mut now: libc::time_t = 0;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::time(&mut now);
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return String::new();
+        }
     }
-    let theme = UiTheme::resolve(app.ui_theme, &crate::config::get().ui.colors);
+    format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec)
+}
+
+pub fn draw(frame: &mut Frame, app: &mut App) {
+    // one chokepoint sends every status message to the log (viewer: L) and toast timer
+    if let Some(m) = &app.message {
+        if app.logged_status.as_ref() != Some(m) {
+            log::info!(target: "status", "{m}");
+            app.logged_status = Some(m.clone());
+            app.notify_at = Some(std::time::Instant::now());
+            app.notify_time = local_hhmmss();
+        }
+    } else {
+        app.notify_at = None;
+    }
+    let theme = UiTheme::resolve_with_syntax(
+        app.ui_theme,
+        &app.rendered.theme,
+        &crate::config::get().ui.colors,
+    );
     let lay = layout(app, frame.area());
     app.view.hit = paint_cells(frame, app, &lay, &theme);
     let cursor_at = paint_cursor(frame, app, &lay);
@@ -442,11 +463,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// heights. All of a frame's changes to the view state happen here.
 fn layout(app: &mut App, area: Rect) -> FrameLayout {
     let status_h = match app.status_bar {
-        crate::config::StatusBarMode::Hidden
-            if app.prompt.is_none() && app.confirm.is_none() && app.message.is_none() =>
-        {
-            0
-        }
+        crate::config::StatusBarMode::Hidden if app.prompt.is_none() && app.confirm.is_none() => 0,
         _ => 1,
     };
     let [body, status] =
@@ -1487,9 +1504,7 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     } else {
         Span::styled("○ idle", Style::new().fg(theme.kernel_idle))
     };
-    // rightmost slot: prompt input, nvim's cmdline, a pending question, then
-    // the message
-    // (the `:` command line has its own popup, see draw_cmdline)
+    // interactive prompt / cmdline / confirm (one-shot notices draw in the top-right toast)
     let prompt = app.prompt.as_ref().and_then(|p| match p.kind {
         crate::app::PromptKind::Search => Some(format!("/{}▏", p.buf)),
         crate::app::PromptKind::SaveAs => Some(format!("save as: {}▏", p.buf)),
@@ -1504,7 +1519,7 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     } else if let Some(q) = &app.confirm {
         q.question()
     } else {
-        app.message.clone().unwrap_or_default()
+        String::new()
     };
     let badge = Style::new().fg(theme.badge_fg).bg(mode_bg).add_modifier(Modifier::BOLD);
     let mut bar_style = Style::new();
@@ -1524,26 +1539,31 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     };
     let status_line = if app.confirm.is_some() {
         Line::from(vec![Span::styled(mode_label, badge), Span::raw(format!(" {tail}"))])
-    } else if app.status_bar == crate::config::StatusBarMode::Minimal {
-        Line::from(vec![
-            Span::styled(mode_label, badge),
-            Span::raw(format!(" {}/{}{fs_tag} ", app.selected + 1, app.notebook.cells.len())),
-            kernel_state,
-            Span::raw(format!("  {tail}")),
-        ])
     } else {
-        Line::from(vec![
-            Span::styled(mode_label, badge),
-            Span::raw(format!(
-                " {}{}  cell {}/{}{fs_tag}  ",
-                if app.is_scratch() { "[scratch]".into() } else { app.path.display().to_string() },
-                if app.dirty { " [+]" } else { "" },
-                app.selected + 1,
-                app.notebook.cells.len()
-            )),
-            kernel_state,
-            Span::raw(format!("  {tail}")),
-        ])
+        let mut left_spans = vec![Span::styled(mode_label, badge)];
+        if app.status_bar != crate::config::StatusBarMode::Minimal {
+            let name =
+                if app.is_scratch() { "[scratch]".into() } else { app.path.display().to_string() };
+            let dirty = if app.dirty { " [+]" } else { "" };
+            left_spans.push(Span::raw(format!(" {name}{dirty}")));
+        }
+        if !tail.is_empty() {
+            left_spans.push(Span::styled(format!("  {tail}"), Style::new().fg(theme.accent)));
+        }
+        let cell_pos = if app.status_bar == crate::config::StatusBarMode::Minimal {
+            format!("{}/{}{fs_tag}", app.selected + 1, app.notebook.cells.len())
+        } else {
+            format!("cell {}/{}{fs_tag}", app.selected + 1, app.notebook.cells.len())
+        };
+        let left_w: usize = left_spans.iter().map(Span::width).sum();
+        let right_w = cell_pos.width() + 2 + kernel_state.width() + 1;
+        let gap = (status.width as usize).saturating_sub(left_w + right_w).max(2);
+        left_spans.push(Span::raw(" ".repeat(gap)));
+        left_spans.push(Span::styled(cell_pos, Style::new().fg(theme.muted)));
+        left_spans.push(Span::raw("  "));
+        left_spans.push(kernel_state);
+        left_spans.push(Span::raw(" "));
+        Line::from(left_spans)
     };
     frame.render_widget(Paragraph::new(status_line).style(bar_style), status);
 }
@@ -1651,6 +1671,15 @@ fn paint_overlays(
         && app.kernel_pick.is_none()
     {
         draw_prefix_hint(frame, app, body, theme);
+    }
+    if let Some(msg) = &app.message
+        && app.overlay.is_none()
+        && app.prompt.is_none()
+        && app.confirm.is_none()
+        && app.stdin_req.is_none()
+        && app.kernel_pick.is_none()
+    {
+        draw_notify(frame, msg, &app.notify_time, body, &panel, theme);
     }
 }
 

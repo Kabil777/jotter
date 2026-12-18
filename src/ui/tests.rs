@@ -1445,6 +1445,7 @@ fn code_cell_line_numbers_vpadding_and_image_cap() {
         crossterm::event::KeyModifiers::NONE,
     ));
     assert!(app.show_line_numbers);
+    app.message = None;
 
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
     terminal.draw(|f| draw(f, &mut app)).unwrap();
@@ -1738,4 +1739,42 @@ fn active_cell_renders_inline_error_and_warning_virtual_text() {
     let normal_screen = buffer_rows(&terminal).join("\n");
     assert!(normal_screen.contains("■ ZeroDivisionError: division by zero"), "{normal_screen}");
     assert!(normal_screen.contains("▲ `os` imported but unused"), "{normal_screen}");
+}
+
+#[test]
+fn notify_toast_renders_top_right_and_status_aligns_with_theme() {
+    let nb_json = serde_json::json!({
+        "cells": [{"cell_type": "code", "id": "c0", "metadata": {}, "execution_count": 1, "source": ["x = 1"], "outputs": []}],
+        "metadata": {}, "nbformat": 4, "nbformat_minor": 5
+    });
+    let path = std::env::temp_dir().join(format!("jotter-notify-ui-{}.ipynb", std::process::id()));
+    std::fs::write(&path, nb_json.to_string()).unwrap();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+    app.rendered = Rendered::build(&app.notebook, None, Default::default());
+    app.rendered.set_syntax_theme("dracula", &app.notebook);
+    app.message = Some("kernel 'python3' ready".into());
+
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(90, 20)).unwrap();
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let rows = buffer_rows(&terminal);
+
+    // Top-right notify.nvim toast shows Messages title, rule, and text; bottom bar stays clean.
+    assert!(rows[2].contains("Messages"), "{}", rows[2]);
+    assert!(rows[2].contains('╭') || rows[1].contains('╭'), "{rows:#?}");
+    assert!(rows[4].contains("kernel 'python3' ready"), "{}", rows[4]);
+    let status_row = &rows[19];
+    assert!(!status_row.contains("kernel 'python3' ready"), "{status_row}");
+    assert!(status_row.contains("cell 1/1") && status_row.contains("no kernel"), "{status_row}");
+    // Dracula derives a themed status background rather than default Reset.
+    let buf = terminal.backend().buffer();
+    assert!(matches!(buf[(10, 19)].bg, Color::Rgb(_, _, _)));
+
+    // Error messages classify as Error toast.
+    app.message = Some("save failed: permission denied".into());
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let err_rows = buffer_rows(&terminal);
+    assert!(err_rows[2].contains("Error"), "{}", err_rows[2]);
+    assert!(err_rows[4].contains("permission denied"), "{}", err_rows[4]);
 }
