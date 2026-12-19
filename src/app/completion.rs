@@ -557,7 +557,9 @@ impl App {
                     self.completion = None;
                     return false;
                 }
-                KeyCode::Char(ch) if is_ident(ch) && !ctrl => {
+                KeyCode::Char(ch)
+                    if (is_ident(ch) || "%-:./".contains(ch)) && !ctrl =>
+                {
                     // Typing a leading digit on an empty token (`func(1`) shouldn't hold the menu open.
                     if ch.is_ascii_digit() && c.start == c.end {
                         self.completion = None;
@@ -655,6 +657,9 @@ impl App {
     }
 
     pub(super) fn request_completion(&mut self, source: String, offset: usize, explicit: bool) {
+        if self.try_magic_completion(&source, offset, explicit) {
+            return;
+        }
         let Some(kernel) = &self.exec.kernel else {
             if explicit {
                 self.message = Some("no kernel — completion needs one".into());
@@ -691,10 +696,251 @@ impl App {
     /// filters on what was typed; `.` (or backspacing back to `.`), 2+
     /// identifier chars, or call sites (`(`, `,`, `, `, `=`, 1+ ident inside
     /// an open call) auto-open one.
+    fn try_magic_completion(&mut self, source: &str, offset: usize, explicit: bool) -> bool {
+        let byte_off = source.char_indices().nth(offset).map_or(source.len(), |(b, _)| b);
+        let line_start = source[..byte_off].rfind('\n').map_or(0, |p| p + 1);
+        let before = &source[line_start..byte_off];
+        let trimmed = before.trim_start();
+        let in_sql_body = line_start > 0
+            && crate::magic::parse_cell_magic(source)
+                .is_some_and(|m| m.kind == crate::magic::MagicKind::Sql);
+        if !trimmed.starts_with('%') && !in_sql_body {
+            return false;
+        }
+        let tok_start_byte = before
+            .rfind(|c: char| c.is_whitespace() || matches!(c, '(' | ',' | ';'))
+            .map_or(line_start + (before.len() - trimmed.len()), |p| line_start + p + 1);
+        let typed = &source[tok_start_byte..byte_off];
+        let start = source[..tok_start_byte].chars().count();
+
+        let mut pool: Vec<Candidate> = Vec::new();
+        if trimmed.starts_with('%') {
+            if !before[before.len() - trimmed.len()..].contains(char::is_whitespace) {
+                for (cmd, detail) in [
+                    ("%%sql", "SQL cell magic (SQLite/DuckDB/Postgres/MySQL)"),
+                    ("%%bash", "Bash script cell magic"),
+                    ("%%sh", "POSIX sh script cell magic"),
+                    ("%sql", "Single-line SQL magic"),
+                    ("%bash", "Single-line bash magic"),
+                    ("%sh", "Single-line sh magic"),
+                ] {
+                    if cmd.starts_with(typed) {
+                        pool.push(Candidate::new(cmd.into(), "magic", detail));
+                    }
+                }
+            } else if trimmed.starts_with("%%sql") || trimmed.starts_with("%sql") {
+                for (flag, detail) in [
+                    ("--limit ", "Max rows to display"),
+                    ("--no-header", "Treat first row as data"),
+                    ("-o ", "Bind result to Python variable"),
+                    ("--engine native", "Run via local DB CLI"),
+                    ("--engine python", "Run via Python DB connector"),
+                    (":connect ", "Set session SQL connection"),
+                    ("sqlite:///:memory:", "In-memory SQLite"),
+                    ("duckdb://:memory:", "In-memory DuckDB"),
+                ] {
+                    if flag.starts_with(typed) {
+                        pool.push(Candidate::new(flag.into(), "keyword", detail));
+                    }
+                }
+                for (alias, dsn) in &crate::config::get().sql.connections {
+                    if alias.starts_with(typed) {
+                        pool.push(Candidate::new(alias.clone(), "keyword", dsn));
+                    }
+                }
+            }
+        } else if in_sql_body && (!typed.is_empty() || explicit) {
+            let typed_lower = typed.to_ascii_lowercase();
+            let mut active_dialect = crate::magic::SqlDialect::Sqlite;
+            let mut active_target = ":memory:".to_string();
+            let mut sql_body = "";
+            let mut sql_before = "";
+            if let Some(cm) = crate::magic::parse_cell_magic(source) {
+                let flags = crate::magic::parse_sql_args(cm.args);
+                let (d, t) = self.resolve_sql_dsn(flags.dsn.as_deref());
+                active_dialect = d;
+                active_target = t;
+                sql_body = cm.body;
+                let hdr_len = source.len() - cm.body.len();
+                sql_before = &source[hdr_len..byte_off.max(hdr_len)];
+            }
+            self.ensure_sql_schema(active_dialect, &active_target);
+            let ctx = crate::magic::analyze_sql_context(active_dialect, sql_before, sql_body);
+            let schema = self.sql_schemas.get(&(active_dialect, active_target));
+
+            // `alias.col` or `table.col` completion (checks SchemaCache + CTE/local columns)
+            if let Some((qualifier, col_prefix)) = typed.split_once('.') {
+                let col_lower = col_prefix.to_ascii_lowercase();
+                let tbl = ctx
+                    .aliases
+                    .get(&qualifier.to_ascii_lowercase())
+                    .map(String::as_str)
+                    .unwrap_or(qualifier);
+                let tbl_lower = tbl.to_ascii_lowercase();
+                let cols_iter = schema
+                    .and_then(|s| s.columns.get(&tbl_lower))
+                    .into_iter()
+                    .flatten()
+                    .chain(ctx.local_columns.get(&tbl_lower).into_iter().flatten());
+                for col in cols_iter {
+                    if col.to_ascii_lowercase().starts_with(&col_lower)
+                        && !pool.iter().any(|c| c.text == format!("{qualifier}.{col}"))
+                    {
+                        pool.push(Candidate::new(format!("{qualifier}.{col}"), "field", tbl));
+                    }
+                }
+            } else if active_dialect == crate::magic::SqlDialect::DuckDb
+                && (typed.starts_with('\'') || typed.starts_with('"'))
+            {
+                let quote = typed.chars().next().unwrap_or('\'');
+                let path_prefix = &typed[1..];
+                let base_dir = self
+                    .path
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                let (dir_rel, file_prefix) = match path_prefix.rsplit_once('/') {
+                    Some((d, f)) => (d, f),
+                    None => ("", path_prefix),
+                };
+                let search_dir =
+                    if dir_rel.is_empty() { base_dir.to_path_buf() } else { base_dir.join(dir_rel) };
+                if let Ok(entries) = std::fs::read_dir(&search_dir) {
+                    for entry in entries.flatten() {
+                        let name = entry.file_name().to_string_lossy().into_owned();
+                        if !name.starts_with(file_prefix) {
+                            continue;
+                        }
+                        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+                        let is_data = matches!(
+                            std::path::Path::new(&name).extension().and_then(|e| e.to_str()),
+                            Some("parquet" | "csv" | "tsv" | "json" | "jsonl" | "duckdb")
+                        );
+                        if is_dir || is_data {
+                            let suffix = if is_dir { "/" } else { "" };
+                            let rel = if dir_rel.is_empty() {
+                                format!("{quote}{name}{suffix}")
+                            } else {
+                                format!("{quote}{dir_rel}/{name}{suffix}")
+                            };
+                            pool.push(Candidate::new(
+                                rel,
+                                if is_dir { "module" } else { "file" },
+                                "DuckDB file",
+                            ));
+                        }
+                    }
+                }
+            } else {
+                let prefer_tables = ctx.clause == Some(crate::magic::SqlClause::TableRef);
+                let mut all_tables: Vec<&str> =
+                    ctx.local_columns.keys().map(String::as_str).collect();
+                if let Some(schema) = schema {
+                    for t in &schema.tables {
+                        if !all_tables.iter().any(|x| x.eq_ignore_ascii_case(t)) {
+                            all_tables.push(t.as_str());
+                        }
+                    }
+                }
+                if prefer_tables {
+                    for tbl in &all_tables {
+                        if tbl.to_ascii_lowercase().starts_with(&typed_lower) {
+                            pool.push(Candidate::new((*tbl).to_string(), "table", active_dialect.label()));
+                        }
+                    }
+                } else {
+                    let ref_tables: Vec<&str> = if ctx.tables.is_empty() {
+                        all_tables.clone()
+                    } else {
+                        ctx.tables.iter().map(String::as_str).collect()
+                    };
+                    for tbl in ref_tables {
+                        let tbl_lower = tbl.to_ascii_lowercase();
+                        let cols_iter = schema
+                            .and_then(|s| s.columns.get(&tbl_lower))
+                            .into_iter()
+                            .flatten()
+                            .chain(ctx.local_columns.get(&tbl_lower).into_iter().flatten());
+                        for col in cols_iter {
+                            if col.to_ascii_lowercase().starts_with(&typed_lower)
+                                && !pool.iter().any(|c| c.text == *col)
+                            {
+                                pool.push(Candidate::new(col.clone(), "field", tbl));
+                            }
+                        }
+                    }
+                    for tbl in &all_tables {
+                        if tbl.to_ascii_lowercase().starts_with(&typed_lower)
+                            && !pool.iter().any(|c| c.text == *tbl)
+                        {
+                            pool.push(Candidate::new((*tbl).to_string(), "table", active_dialect.label()));
+                        }
+                    }
+                }
+                let lower_kw = typed.chars().any(|c| c.is_ascii_lowercase());
+                let ansi_core = [
+                    "SELECT", "FROM", "WHERE", "JOIN", "LEFT JOIN", "INNER JOIN", "RIGHT JOIN",
+                    "FULL OUTER JOIN", "CROSS JOIN", "ON", "USING", "GROUP BY", "ORDER BY",
+                    "HAVING", "LIMIT", "OFFSET", "UNION", "UNION ALL", "INTERSECT", "EXCEPT",
+                    "WITH", "CASE", "WHEN", "THEN", "ELSE", "END", "CAST(", "COALESCE(",
+                    "NULLIF(", "ROW_NUMBER()", "RANK()", "DENSE_RANK()", "LAG(", "LEAD(",
+                    "OVER (", "PARTITION BY", "COUNT(*)", "COUNT(", "SUM(", "AVG(", "MIN(",
+                    "MAX(", "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM",
+                    "CREATE TABLE", "CREATE VIEW", "ALTER TABLE", "DROP TABLE", "DISTINCT",
+                    "EXISTS", "BETWEEN", "AS", "AND", "OR", "NOT", "IN", "IS NULL",
+                    "IS NOT NULL", "LIKE", "ASC", "DESC",
+                ];
+                for kw in
+                    ansi_core.into_iter().chain(active_dialect.extra_keywords().iter().copied())
+                {
+                    if kw.to_ascii_lowercase().starts_with(&typed_lower) {
+                        let insert = if lower_kw { kw.to_ascii_lowercase() } else { kw.to_string() };
+                        pool.push(Candidate::new(insert, "keyword", active_dialect.label()));
+                    }
+                }
+            }
+        }
+        if pool.is_empty() {
+            return false;
+        }
+        if in_sql_body && self.sql_lsp.is_some() {
+            let cell_id = self.active_cell_id(self.selected);
+            let uri = format!("jotter://cell/{cell_id}.sql");
+            if let Some(cm) = crate::magic::parse_cell_magic(source)
+                && let Some(lsp) = &mut self.sql_lsp
+            {
+                lsp.sync_doc(&uri, cm.body);
+                let hdr_lines = 1usize;
+                let cur_line = source[..byte_off].matches('\n').count().saturating_sub(hdr_lines);
+                let col = before.chars().count();
+                lsp.request_completion(&uri, cur_line, col);
+            }
+        }
+        self.completion = Some(Completion {
+            request: String::new(),
+            source: source.to_string(),
+            all: pool.clone(),
+            items: pool,
+            sel: 0,
+            start,
+            end: offset,
+            explicit,
+            asked: Instant::now(),
+            at: offset,
+            replied: true,
+            jedi_retry: false,
+            top: 0,
+            detail_reqs: HashMap::new(),
+        });
+        true
+    }
+
     pub(super) fn after_edit_key(&mut self, key: KeyEvent) {
         if self.completion.is_some() {
             self.refilter();
-            if self.completion.is_some() || key.code != KeyCode::Backspace {
+            if self.completion.is_some()
+                || (key.code != KeyCode::Backspace && key.code != KeyCode::Char(' '))
+            {
                 return;
             }
         }
@@ -710,6 +956,11 @@ impl App {
         let (row, col) = editor.cursor();
         let offset = char_offset(&source, (row, col));
         let line: String = source.split('\n').nth(row).unwrap_or("").chars().take(col).collect();
+        let byte_off = source.char_indices().nth(offset).map_or(source.len(), |(b, _)| b);
+        let line_start = source[..byte_off].rfind('\n').map_or(0, |p| p + 1);
+        let prefix = &source[line_start..byte_off];
+        let magic_trigger = prefix.trim_start().starts_with('%')
+            && matches!(key.code, KeyCode::Char('%' | '-' | ':') | KeyCode::Char(_));
         let dot_trigger = cfg.complete_on_dot
             && matches!(key.code, KeyCode::Char('.') | KeyCode::Backspace)
             && wants_dot_completion(&line);
@@ -717,7 +968,7 @@ impl App {
             && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
             && wants_ident_completion(&line));
         let call_trigger = wants_call_completion(&line, key);
-        if dot_trigger || ident_trigger || call_trigger {
+        if dot_trigger || ident_trigger || call_trigger || magic_trigger {
             self.request_completion(source, offset, false);
         }
     }

@@ -189,6 +189,9 @@ impl App {
         self.exec.started.clear();
         self.exec.pending_clear.clear();
         self.exec.half_done.clear();
+        for (_, tx) in self.exec.native_interrupt.drain() {
+            let _ = tx.send(());
+        }
         self.exec.follow = false;
     }
 
@@ -324,12 +327,15 @@ impl App {
 
     pub(super) fn run_cell(&mut self, idx: usize) {
         self.supersede(idx);
+        if self.notebook.cells.get(idx).is_none_or(|c| c.cell_type != "code") {
+            return;
+        }
+        if self.try_run_magic(idx) {
+            return;
+        }
         let Some(cell) = self.notebook.cells.get_mut(idx) else {
             return;
         };
-        if cell.cell_type != "code" {
-            return;
-        }
         let Some(kernel) = &self.exec.kernel else {
             if self.exec.kernel_starting
                 && let Some(id) = cell.extra.get("id").and_then(Value::as_str)
@@ -353,6 +359,154 @@ impl App {
         let msg_id = kernel.execute(cell.source.clone());
         self.exec.queued_at.insert(msg_id.clone(), Instant::now());
         self.exec.pending_rerun_clear.insert(msg_id.clone(), idx);
+        self.exec.running.insert(msg_id, idx);
+    }
+
+    pub(super) fn resolve_sql_dsn(&self, explicit: Option<&str>) -> (crate::magic::SqlDialect, String) {
+        let raw = explicit
+            .or(self.sql_dsn.as_deref())
+            .or(crate::config::get().sql.default_dsn.as_deref())
+            .unwrap_or("sqlite:///:memory:");
+        let aliased = crate::config::get()
+            .sql
+            .connections
+            .get(raw)
+            .map(String::as_str)
+            .unwrap_or(raw);
+        crate::magic::detect_dialect(&crate::magic::expand_env_vars(aliased))
+    }
+
+    fn try_run_magic(&mut self, idx: usize) -> bool {
+        let source = self.notebook.cells[idx].source.clone();
+        if let Some(cm) = crate::magic::parse_cell_magic(&source) {
+            match cm.kind {
+                crate::magic::MagicKind::Bash | crate::magic::MagicKind::Sh => {
+                    self.start_native_shell(idx, cm.kind.lang(), cm.body.to_string());
+                    return true;
+                }
+                crate::magic::MagicKind::Sql => {
+                    self.run_sql_magic(idx, cm.args, cm.body);
+                    return true;
+                }
+            }
+        }
+        if let Some(lm) = crate::magic::parse_line_magic(&source) {
+            match lm {
+                crate::magic::LineMagic::Bash(cmd) => {
+                    self.start_native_shell(idx, "bash", cmd.to_string());
+                    return true;
+                }
+                crate::magic::LineMagic::Sh(cmd) => {
+                    self.start_native_shell(idx, "sh", cmd.to_string());
+                    return true;
+                }
+                crate::magic::LineMagic::Sql { args, query } => {
+                    self.run_sql_magic(idx, args, query);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn start_native_shell(&mut self, idx: usize, shell: &str, script: String) {
+        if let Some(b) = self.rendered.blocks.get_mut(idx) {
+            b.out_scroll = usize::MAX;
+        }
+        let msg_id = format!("native-{}", uuid::Uuid::new_v4());
+        let cancel = crate::magic::spawn_shell(
+            msg_id.clone(),
+            shell,
+            script,
+            self.notebook_dir(),
+            self.exec.events_tx.clone(),
+        );
+        self.exec.queued_at.insert(msg_id.clone(), Instant::now());
+        self.exec.started.insert(msg_id.clone(), Instant::now());
+        self.exec.pending_rerun_clear.insert(msg_id.clone(), idx);
+        self.exec.native_interrupt.insert(msg_id.clone(), cancel);
+        self.exec.running.insert(msg_id, idx);
+    }
+
+    pub(super) fn ensure_sql_schema(&mut self, dialect: crate::magic::SqlDialect, target: &str) {
+        if target == ":memory:" {
+            return;
+        }
+        let key = (dialect, target.to_string());
+        if self.sql_schemas.contains_key(&key) || !self.sql_schema_pending.insert(key.clone()) {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            self.sql_schema_pending.remove(&key);
+            return;
+        };
+        let tx = self.exec.events_tx.clone();
+        let cwd = self.notebook_dir();
+        let target_owned = target.to_string();
+        handle.spawn(async move {
+            let schema = crate::magic::introspect_schema(dialect, target_owned.clone(), cwd).await;
+            let _ = tx.send(Event::SqlSchema { dialect, target: target_owned, schema });
+        });
+    }
+
+    fn run_sql_magic(&mut self, idx: usize, args: &str, query: &str) {
+        let flags = crate::magic::parse_sql_args(args);
+        if let Some(dsn) = flags.connect_cmd {
+            self.set_sql_connection(&dsn);
+            if query.trim().is_empty() {
+                return;
+            }
+        }
+        let (dialect, target) = self.resolve_sql_dsn(flags.dsn.as_deref());
+        if crate::magic::is_ddl_query(query) {
+            self.sql_schemas.remove(&(dialect, target.clone()));
+            self.sql_schema_pending.remove(&(dialect, target.clone()));
+        }
+        self.ensure_sql_schema(dialect, &target);
+        let limit = flags.limit.unwrap_or(crate::config::get().sql.default_limit);
+        let use_python = flags.engine == crate::magic::SqlEngine::Python
+            || (flags.engine == crate::magic::SqlEngine::Auto
+                && (flags.out_var.is_some()
+                    || (!crate::magic::cli_available(dialect) && self.exec.kernel.is_some())));
+        if use_python {
+            if let Some(kernel) = &self.exec.kernel {
+                let code = crate::magic::python_sql_snippet(
+                    dialect,
+                    &target,
+                    query,
+                    limit,
+                    flags.no_header,
+                    flags.out_var.as_deref(),
+                );
+                if let Some(b) = self.rendered.blocks.get_mut(idx) {
+                    b.out_scroll = usize::MAX;
+                }
+                let msg_id = kernel.execute(code);
+                self.exec.queued_at.insert(msg_id.clone(), Instant::now());
+                self.exec.pending_rerun_clear.insert(msg_id.clone(), idx);
+                self.exec.running.insert(msg_id, idx);
+            } else {
+                self.message = Some("no Python kernel — omit `-o` or start a kernel".into());
+            }
+            return;
+        }
+        if let Some(b) = self.rendered.blocks.get_mut(idx) {
+            b.out_scroll = usize::MAX;
+        }
+        let msg_id = format!("native-{}", uuid::Uuid::new_v4());
+        let cancel = crate::magic::spawn_sql(
+            msg_id.clone(),
+            dialect,
+            target,
+            query.to_string(),
+            limit,
+            flags.no_header,
+            self.notebook_dir(),
+            self.exec.events_tx.clone(),
+        );
+        self.exec.queued_at.insert(msg_id.clone(), Instant::now());
+        self.exec.pending_rerun_clear.insert(msg_id.clone(), idx);
+        self.exec.native_interrupt.insert(msg_id.clone(), cancel);
         self.exec.running.insert(msg_id, idx);
     }
 
@@ -517,6 +671,37 @@ impl App {
                     meta.insert("language_info".into(), info);
                 }
                 self.schedule_diagnostics();
+            }
+            Event::SqlSchema { dialect, target, schema } => {
+                let key = (dialect, target);
+                self.sql_schema_pending.remove(&key);
+                self.sql_schemas.insert(key, schema);
+            }
+            Event::SqlLspCompletions { uri, items } => {
+                let active_uri = format!("jotter://cell/{}.sql", self.active_cell_id(self.selected));
+                if uri == active_uri
+                    && let Some(c) = &mut self.completion
+                {
+                    for (label, detail) in items {
+                        if !c.all.iter().any(|existing| existing.text == label) {
+                            c.all.push(crate::app::completion::Candidate::new(
+                                label,
+                                "field",
+                                &detail,
+                            ));
+                        }
+                    }
+                    self.refilter();
+                }
+            }
+            Event::SqlLspDiagnostics { uri, items } => {
+                let cell_id = self.active_cell_id(self.selected);
+                let active_uri = format!("jotter://cell/{cell_id}.sql");
+                if uri == active_uri && !items.is_empty() {
+                    if let Some(src) = self.active_cell_source_string() {
+                        self.diag.lint = Some((cell_id, src, items));
+                    }
+                }
             }
             Event::Output { parent, output } => {
                 if let Some(idx) = self.target_cell(&parent) {

@@ -24,11 +24,26 @@ impl App {
                 return;
             }
             Some(Overlay::OutputView(view)) => {
-                view.top = view.top.saturating_add_signed(wheel);
-                match mouse.kind {
-                    MouseEventKind::ScrollLeft => view.x = view.x.saturating_sub(LOG_HSTEP),
-                    MouseEventKind::ScrollRight => view.x += LOG_HSTEP,
-                    _ => {}
+                let is_csv = view
+                    .reps
+                    .get(view.rep_idx)
+                    .is_some_and(|r| r.kind == crate::ui::OutputRepKind::Csv);
+                if is_csv {
+                    view.csv_row = view.csv_row.saturating_add_signed(wheel);
+                    match mouse.kind {
+                        MouseEventKind::ScrollLeft => {
+                            view.csv_col = view.csv_col.saturating_sub(1);
+                        }
+                        MouseEventKind::ScrollRight => view.csv_col += 1,
+                        _ => {}
+                    }
+                } else {
+                    view.top = view.top.saturating_add_signed(wheel);
+                    match mouse.kind {
+                        MouseEventKind::ScrollLeft => view.x = view.x.saturating_sub(LOG_HSTEP),
+                        MouseEventKind::ScrollRight => view.x += LOG_HSTEP,
+                        _ => {}
+                    }
                 }
                 return;
             }
@@ -49,6 +64,12 @@ impl App {
         }
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if self.view.tree_area.contains((mouse.column, mouse.row).into()) {
+                    let delta: isize = if mouse.kind == MouseEventKind::ScrollUp { -3 } else { 3 };
+                    let max_scroll = self.tree.entries.len().saturating_sub(1);
+                    self.tree.scroll = self.tree.scroll.saturating_add_signed(delta).min(max_scroll);
+                    return;
+                }
                 let delta: isize = if mouse.kind == MouseEventKind::ScrollUp { -3 } else { 3 };
                 // Scroll latching: ticks less than a pause apart form one
                 // gesture, and the gesture keeps its initial target — a view
@@ -69,11 +90,12 @@ impl App {
                             .flatten()
                         {
                             Some(&Hit { cell, kind: HitKind::Output })
-                                if self
-                                    .rendered
-                                    .blocks
-                                    .get(cell)
-                                    .is_some_and(|b| b.output_scrollable()) =>
+                                if cell == self.selected
+                                    && self
+                                        .rendered
+                                        .blocks
+                                        .get(cell)
+                                        .is_some_and(|b| b.output_scrollable()) =>
                             {
                                 WheelTarget::Output(cell)
                             }
@@ -81,15 +103,14 @@ impl App {
                         }
                     });
                 if let WheelTarget::Output(cell) = target {
-                    match self.rendered.blocks.get_mut(cell) {
-                        Some(b) if b.output_scrollable() => {
-                            let before = b.win_start();
-                            b.scroll_output(delta);
-                            if b.win_start() == before {
-                                target = WheelTarget::View; // edge: hand off
-                            }
-                        }
-                        _ => target = WheelTarget::View,
+                    let out_delta = delta.signum() * 2;
+                    if cell == self.selected
+                        && let Some(b) = self.rendered.blocks.get_mut(cell)
+                        && b.output_scrollable()
+                    {
+                        b.scroll_output(out_delta);
+                    } else {
+                        target = WheelTarget::View;
                     }
                 }
                 if target == WheelTarget::View {
@@ -102,16 +123,52 @@ impl App {
                 }
                 self.view.wheel_latch = Some((Instant::now(), target));
             }
+            MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                let hdelta: isize = if mouse.kind == MouseEventKind::ScrollLeft { -4 } else { 4 };
+                if let Some(&Hit { cell, kind: HitKind::Output }) = self
+                    .view
+                    .body
+                    .contains((mouse.column, mouse.row).into())
+                    .then(|| self.view.hit.get((mouse.row - self.view.body.y) as usize))
+                    .flatten()
+                    && let Some(b) = self.rendered.blocks.get_mut(cell)
+                {
+                    b.scroll_output_x(hdelta);
+                }
+            }
             MouseEventKind::Down(MouseButton::Left) => self.click(mouse.column, mouse.row),
             _ => {}
         }
     }
 
     fn click(&mut self, x: u16, y: u16) {
+        if self.view.tree_area.contains((x, y).into()) {
+            self.tree.focused = true;
+            let double = self
+                .view
+                .last_click
+                .take()
+                .is_some_and(|(t, px, py)| t.elapsed().as_millis() < 400 && px == x && py == y);
+            self.view.last_click = Some((Instant::now(), x, y));
+            let has_filter = self.tree.typing_filter || !self.tree.filter.is_empty();
+            let entry_start_y = self.view.tree_area.y + 1 + u16::from(has_filter);
+            let hint_y = self.view.tree_area.y + self.view.tree_area.height.saturating_sub(1);
+            if y >= entry_start_y && y < hint_y {
+                let idx = self.tree.scroll + (y - entry_start_y) as usize;
+                if idx < self.tree.entries.len() {
+                    self.tree.selected = idx;
+                    if self.tree.entries[idx].is_dir || double {
+                        self.activate_tree_selected();
+                    }
+                }
+            }
+            return;
+        }
         let body = self.view.body;
         if y < body.y || y >= body.y + body.height || x < body.x {
             return;
         }
+        self.tree.focused = false;
         // hit map is window-relative (only visible rows are materialized)
         let Some(&Hit { cell, kind }) = self.view.hit.get((y - body.y) as usize) else {
             return;

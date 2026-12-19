@@ -531,6 +531,22 @@ fn wheel_gesture_latches_to_its_initial_target() {
     app.on_mouse(wheel(5, true));
     assert!(app.rendered.blocks[0].win_start() < out_pos, "output scrolled");
     assert_eq!(app.view.scroll, view_pos, "view untouched");
+
+    // hitting the bottom edge of the active cell's output stays latched
+    // on the output without scrolling the notebook cells
+    for _ in 0..30 {
+        app.on_mouse(wheel(5, false));
+    }
+    assert_eq!(app.view.scroll, view_pos, "view stays untouched at output edge");
+
+    // when a different cell is selected, hovering an inactive cell's output
+    // scrolls the notebook view instead of trapping on the inactive output
+    app.view.wheel_latch = None;
+    app.selected = 1;
+    let out_before = app.rendered.blocks[0].win_start();
+    app.on_mouse(wheel(5, true));
+    assert!(app.view.scroll < view_pos, "view scrolled for inactive cell");
+    assert_eq!(app.rendered.blocks[0].win_start(), out_before, "inactive output untouched");
 }
 
 /// `:w` in the cell editor commits the cell and saves the file; after an
@@ -618,6 +634,7 @@ fn paste_goes_into_the_editor_only() {
     assert_eq!(app.notebook.cells.len(), before);
     assert!(app.message.as_deref().unwrap_or("").contains("paste ignored"));
 
+    app.dashboard.active = false;
     app.on_key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::NONE));
     app.on_paste("x = 1\r\ny = 2".into());
     let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
@@ -997,4 +1014,257 @@ fn leader_key_actions_cancel_and_custom_leader() {
     assert_eq!(app.pending, Some(Prefix::LeaderSub('u')));
     app.on_key(key('n'));
     assert_eq!(app.show_line_numbers, before_ln);
+}
+
+#[test]
+fn quit_without_saving_flows_and_drops_autosave_sidecar() {
+    let mut app = one_cell_app("quit-discard");
+    app.update_cell_source("unsaved = 1".into());
+    app.maybe_autosave();
+    assert!(app.dirty && app.autosave_path().exists());
+
+    // :q asks confirmation; 'd' or 'q' discards & removes the autosave sidecar.
+    app.ex_command("q");
+    assert_eq!(app.confirm, Some(Confirm::Quit));
+    app.on_key(key('d'));
+    assert!(app.should_quit && !app.autosave_path().exists());
+
+    // ':' from inside Confirm::Quit lets the user run :q! cleanly.
+    let mut app2 = one_cell_app("quit-colon");
+    app2.update_cell_source("unsaved = 2".into());
+    app2.ex_command("q");
+    assert_eq!(app2.confirm, Some(Confirm::Quit));
+    app2.on_key(key(':'));
+    assert!(app2.confirm.is_none());
+    assert_eq!(app2.prompt.as_ref().map(|p| p.kind), Some(PromptKind::Command));
+    for c in "q!".chars() {
+        app2.on_key(key(c));
+    }
+    app2.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app2.should_quit);
+
+    // :qa! while inside cell editor discards & quits app immediately.
+    let mut app3 = one_cell_app("quit-all-force");
+    app3.open_editor(false);
+    app3.ex_command("qa!");
+    assert!(app3.should_quit);
+}
+
+#[test]
+fn output_view_csv_keys_and_inline_wrap_toggle() {
+    let mut app = one_cell_app("csv-keys");
+    app.notebook.cells[0].outputs = Some(vec![serde_json::json!({
+        "output_type": "execute_result",
+        "data": {
+            "text/csv": ["a,b\n1,10\n2,20\n"],
+            "text/plain": ["plain"]
+        }
+    })]);
+    app.rendered.relayout(80, &app.notebook);
+
+    // Open OutputMenu -> v (opens directly in Csv representation).
+    app.on_key(key('O'));
+    app.on_key(key('v'));
+    assert!(matches!(app.overlay, Some(Overlay::OutputView(_))));
+
+    // d cycles delimiter, H toggles header, s cycles sort, l moves column, y/Y copy.
+    app.on_key(key('d'));
+    app.on_key(key('H'));
+    app.on_key(key('l'));
+    app.on_key(key('s'));
+    if let Some(Overlay::OutputView(v)) = &app.overlay {
+        assert_eq!(v.csv_delim, crate::ui::CsvDelimiter::Comma);
+        assert!(!v.csv_header);
+        assert_eq!(v.csv_col, 1);
+        assert_eq!(v.csv_sort_col, Some(1));
+        assert_eq!(v.csv_sort_order, crate::ui::SortOrder::Asc);
+    } else {
+        panic!("expected OutputView");
+    }
+
+    assert!(matches!(app.on_key(key('y')), Action::Copy(ref s) if s == "10"));
+    assert!(matches!(app.on_key(key('Y')), Action::Copy(ref s) if s == "1,10"));
+
+    // m cycles MIME representation away from Csv, then q closes.
+    app.on_key(key('m'));
+    if let Some(Overlay::OutputView(v)) = &app.overlay {
+        assert_ne!(v.reps[v.rep_idx].kind, crate::ui::OutputRepKind::Csv);
+    }
+    app.on_key(key('q'));
+    assert!(app.overlay.is_none());
+
+    // gw toggles inline output wrap; { / } pan unwrapped inline output.
+    let prev = crate::ui::output_wrap();
+    crate::ui::set_output_wrap(Some(true));
+    app.on_key(key('g'));
+    app.on_key(key('w'));
+    assert!(!crate::ui::output_wrap());
+    app.on_key(key('}'));
+    assert!(app.rendered.blocks[0].out_x <= 8);
+    app.on_key(key('{'));
+    assert_eq!(app.rendered.blocks[0].out_x, 0);
+    crate::ui::set_output_wrap(Some(prev));
+}
+
+#[test]
+fn sql_ex_command_and_magic_completions() {
+    let mut app = one_cell_app("sql-magic");
+    app.ex_command("sql duckdb:///analytics.duckdb");
+    assert_eq!(app.sql_dsn.as_deref(), Some("duckdb:///analytics.duckdb"));
+    assert!(app.message.as_deref().unwrap_or("").contains("duckdb"));
+    app.ex_command("sql reset");
+    assert!(app.sql_dsn.is_none());
+
+    app.open_editor(true);
+    app.on_key(key('%'));
+    app.on_key(key('%'));
+    app.on_key(key('s'));
+    let c = app.completion.as_ref().expect("magic completion opens without kernel");
+    assert!(c.items.iter().any(|it| it.text == "%%sql"));
+
+    // Typing `ql ` after `%%s` transitions to SQL flag/DSN completions.
+    app.on_key(key('q'));
+    app.on_key(key('l'));
+    app.on_key(key(' '));
+    let c2 = app.completion.as_ref().expect("SQL flag completion opens after space");
+    assert!(c2.items.iter().any(|it| it.text == "--limit "));
+}
+
+#[test]
+fn sql_schema_cache_and_alias_completion() {
+    let mut app = one_cell_app("sql-schema");
+    let schema = crate::magic::parse_schema_csv("orders,id\norders,amount\nusers,name\n");
+    app.apply_kernel_event(crate::kernel::Event::SqlSchema {
+        dialect: crate::magic::SqlDialect::Sqlite,
+        target: ":memory:".into(),
+        schema,
+    });
+    app.notebook.cells[0].source = "%%sql\nSELECT o.am FROM orders o".into();
+    app.open_editor(true);
+    // Position cursor right after `o.am` (line 1, col 11)
+    let src = "%%sql\nSELECT o.am FROM orders o".to_string();
+    app.request_completion(src, "%%sql\nSELECT o.am".chars().count(), true);
+    let c = app.completion.as_ref().expect("alias column completion opens");
+    assert!(c.items.iter().any(|it| it.text == "o.amount"), "items: {:?}", c.items.iter().map(|i| &i.text).collect::<Vec<_>>());
+
+    // CTE column + Snowflake dialect function completion
+    let cte_src = "%%sql snowflake://u:p@acct/db/sch\nWITH agg AS (SELECT user_id, total FROM orders)\nSELECT PARSE_".to_string();
+    app.request_completion(cte_src.clone(), cte_src.chars().count(), true);
+    let c2 = app.completion.as_ref().expect("snowflake function completion opens");
+    assert!(c2.items.iter().any(|it| it.text == "PARSE_JSON("));
+
+    let cte_col_src = "%%sql\nWITH agg AS (SELECT user_id, total FROM orders) SELECT a.to FROM agg a".to_string();
+    app.request_completion(
+        cte_col_src.clone(),
+        "%%sql\nWITH agg AS (SELECT user_id, total FROM orders) SELECT a.to".chars().count(),
+        true,
+    );
+    let c3 = app.completion.as_ref().expect("CTE alias column completion opens");
+    assert!(c3.items.iter().any(|it| it.text == "a.total"));
+}
+
+#[test]
+fn recent_notebooks_roundtrip_and_dashboard_keys() {
+    let dir = std::env::temp_dir().join(format!("jotter-recent-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = dir.join("recent.json");
+    let nb1 = dir.join("one.ipynb");
+    let nb2 = dir.join("two.ipynb");
+    let empty_nb = serde_json::json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+    std::fs::write(&nb1, empty_nb.to_string()).unwrap();
+    std::fs::write(&nb2, empty_nb.to_string()).unwrap();
+
+    persist::record_recent_to(&store, &nb1);
+    persist::record_recent_to(&store, &nb2);
+    persist::record_recent_to(&store, &nb1); // moves nb1 to front without duplicate
+    let loaded = persist::load_recent_from(&store);
+    assert_eq!(loaded.len(), 2);
+    assert_eq!(loaded[0], std::path::absolute(&nb1).unwrap());
+    assert_eq!(loaded[1], std::path::absolute(&nb2).unwrap());
+
+    // Missing file is filtered out on load.
+    std::fs::remove_file(&nb2).unwrap();
+    assert_eq!(persist::load_recent_from(&store).len(), 1);
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::open(PathBuf::new(), None, tx).unwrap();
+    assert!(app.dashboard.active);
+    app.on_key(key('n'));
+    assert!(!app.dashboard.active);
+    app.ex_command("dash");
+    assert!(app.dashboard.active);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn project_tree_scan_filter_and_file_ops() {
+    let dir = std::env::temp_dir().join(format!("jotter-tree-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::create_dir_all(dir.join("ignored_dir")).unwrap();
+    std::fs::write(dir.join(".gitignore"), "*.log\nignored_dir/\n").unwrap();
+    std::fs::write(dir.join(".hidden"), "secret").unwrap();
+    std::fs::write(dir.join("debug.log"), "log").unwrap();
+    std::fs::write(dir.join("app.py"), "x = 1\n").unwrap();
+    let nb = dir.join("sub/inner.ipynb");
+    let empty_nb = serde_json::json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+    std::fs::write(&nb, empty_nb.to_string()).unwrap();
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = App::open(dir.join("app.py"), None, tx).unwrap();
+    app.tree = crate::ui::ProjectTree::new(dir.clone());
+
+    let names = |t: &crate::ui::ProjectTree| -> Vec<String> {
+        t.entries.iter().map(|e| e.name.clone()).collect()
+    };
+    // Hidden & gitignored entries excluded by default.
+    assert_eq!(names(&app.tree), vec!["sub", "app.py"]);
+
+    // Toggle open + focus via Ctrl+n.
+    app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    assert!(app.tree.open && app.tree.focused);
+
+    // Expand `sub` via Enter, then collapse via `h`.
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(names(&app.tree).contains(&"inner.ipynb".to_string()));
+    app.on_key(key('h'));
+    assert!(!names(&app.tree).contains(&"inner.ipynb".to_string()));
+
+    // H toggles hidden, I toggles gitignore.
+    app.on_key(key('H'));
+    assert!(names(&app.tree).contains(&".hidden".to_string()));
+    app.on_key(key('I'));
+    assert!(names(&app.tree).contains(&"debug.log".to_string()));
+
+    // `/` live filter narrows entries; Esc clears filter.
+    app.on_key(key('/'));
+    app.on_key(key('a'));
+    app.on_key(key('p'));
+    app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert!(app.tree.entries.iter().any(|e| e.name == "app.py"));
+    assert!(!app.tree.entries.iter().any(|e| e.name == "debug.log"));
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert!(app.tree.filter.is_empty());
+
+    // `a` creates file, `r` renames it, `d` + `y` deletes it.
+    app.tree.selected = app.tree.entries.iter().position(|e| e.name == "app.py").unwrap();
+    app.tree_create("notes.sql");
+    assert!(dir.join("notes.sql").is_file());
+    app.tree_rename("queries.sql");
+    assert!(dir.join("queries.sql").is_file());
+    app.on_key(key('d'));
+    assert!(matches!(app.confirm, Some(Confirm::DeletePath(_))));
+    app.on_key(key('y'));
+    assert!(!dir.join("queries.sql").exists());
+
+    // Opening inner.ipynb when dirty prompts Confirm::OpenUnsaved.
+    app.dirty = true;
+    app.open_path(nb.clone(), false);
+    assert!(matches!(app.confirm, Some(Confirm::OpenUnsaved(_))));
+    app.on_key(key('d'));
+    assert_eq!(app.path, nb);
+    assert!(!app.dirty);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

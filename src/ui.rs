@@ -21,18 +21,27 @@ use crate::{
 
 mod block;
 mod cache;
+mod csv;
+mod dashboard;
 mod markdown;
 mod overlays;
 #[cfg(test)]
 mod tests;
 mod theme;
+mod tree;
 
 pub use theme::UiTheme;
 
 use block::{Wrapped, wrap_lines};
 pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit, tmux_wrap};
 pub(crate) use cache::find_syntax_theme;
-pub use cache::{Rendered, is_latex_raw, notebook_language, output_image_bytes, output_image_mime};
+pub use cache::{
+    OutputRep, OutputRepKind, Rendered, collect_output_reps, is_latex_raw, notebook_language,
+    output_image_bytes, output_image_mime,
+};
+pub use csv::{CsvDelimiter, SortOrder, compare_cells, parse_csv};
+pub use dashboard::{DASH_ACTIONS, DashboardState};
+pub use tree::{ProjectTree, TREE_W};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_image_popup, draw_kernels, draw_logs,
@@ -59,6 +68,8 @@ thread_local! {
     /// `:rows`: stands in for the config's `max_output_rows` until quit. Per
     /// thread (the UI is one), so a test that sets it leaves the others alone.
     static OUTPUT_ROWS: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// `gw`: live inline output wrap override (None = use config.ui.output_wrap).
+    static OUTPUT_WRAP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// Show up to `rows` output rows per cell, or the config's with `None`;
@@ -66,6 +77,50 @@ thread_local! {
 pub fn set_max_output_rows(rows: Option<usize>) -> usize {
     OUTPUT_ROWS.set(rows);
     max_output_rows()
+}
+
+/// Whether inline cell outputs wrap at the body width.
+pub fn output_wrap() -> bool {
+    OUTPUT_WRAP.get().unwrap_or(crate::config::get().ui.output_wrap)
+}
+
+/// Override inline output wrapping for the current session (`None` = config default).
+pub fn set_output_wrap(wrap: Option<bool>) -> bool {
+    OUTPUT_WRAP.set(wrap);
+    output_wrap()
+}
+
+/// Slice `line` starting at display column `skip`, keeping at most `max_w` display columns.
+pub(super) fn slice_line_cols(line: Line<'static>, skip: usize, max_w: usize) -> Line<'static> {
+    if skip == 0 && line.width() <= max_w {
+        return line;
+    }
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut col = 0usize;
+    let end = skip.saturating_add(max_w);
+    for sp in line.spans {
+        let mut buf = String::new();
+        for ch in sp.content.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if col + cw <= skip {
+                col += cw;
+                continue;
+            }
+            if col >= end || col + cw > end {
+                col = end;
+                break;
+            }
+            buf.push(ch);
+            col += cw;
+        }
+        if !buf.is_empty() {
+            spans.push(Span::styled(buf, sp.style));
+        }
+        if col >= end {
+            break;
+        }
+    }
+    Line::from(spans).style(line.style)
 }
 
 /// Columns of the left gutter bar on source rows (`▌ `).
@@ -154,15 +209,6 @@ fn card_border_style(_cell: &Cell, pick: Pick, theme: &UiTheme) -> Style {
     if pick != Pick::Off { s.add_modifier(Modifier::BOLD) } else { s.add_modifier(Modifier::DIM) }
 }
 
-fn dim_if_inactive(mut line: Line<'static>, pick: Pick) -> Line<'static> {
-    if pick == Pick::Off {
-        for s in &mut line.spans {
-            s.style = s.style.add_modifier(Modifier::DIM);
-        }
-    }
-    line
-}
-
 fn cell_label(cell: &Cell, run: Option<bool>) -> String {
     match cell.cell_type.as_str() {
         "code" => match run {
@@ -201,6 +247,9 @@ fn card_top_line(
         Span::styled(format!("{tl}{h} "), bstyle),
         Span::styled(format!(" {label} "), label_style),
     ];
+    if let Some(m) = magic_badge(cell) {
+        spans.push(Span::styled(format!("· {m}"), Style::new().fg(theme.accent)));
+    }
     if editing {
         spans.push(Span::styled(" ✎", Style::new().fg(accent)));
     }
@@ -212,7 +261,7 @@ fn card_top_line(
     }
     push_exec_time_span(&mut spans, run, run_elapsed, elapsed, theme);
     let badge = run_corner_badge(run, spin, theme);
-    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
+    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 2);
     let used: usize = spans.iter().map(Span::width).sum();
     let fill = (width as usize).saturating_sub(used + 2 + badge_w);
     if let Some((text, style)) = badge {
@@ -369,11 +418,11 @@ impl Pick {
 /// The gutter bar: bright on picked cells, dimmed elsewhere. Every modifier
 /// a markdown heading line carries is masked off.
 fn gutter_span(cell: &Cell, pick: Pick, theme: &UiTheme) -> Span<'static> {
-    let style = Style::new().fg(pick.color(cell, theme)).remove_modifier(Modifier::all());
+    let color = pick.color(cell, theme);
     let style = if pick != Pick::Off {
-        style.add_modifier(Modifier::BOLD)
+        Style::new().fg(color).add_modifier(Modifier::BOLD)
     } else {
-        style.add_modifier(Modifier::DIM)
+        Style::new().fg(color).add_modifier(Modifier::DIM)
     };
     Span::styled("▌ ", style)
 }
@@ -382,6 +431,20 @@ fn gutter_span(cell: &Cell, pick: Pick, theme: &UiTheme) -> Span<'static> {
 /// timing, then a rule to the right edge so cells read as separate blocks.
 /// `run`: None = idle, Some(false) = queued, Some(true) = executing.
 #[allow(clippy::too_many_arguments)]
+fn magic_badge(cell: &Cell) -> Option<&'static str> {
+    if cell.cell_type != "code" {
+        return None;
+    }
+    if let Some(cm) = crate::magic::parse_cell_magic(&cell.source) {
+        return Some(cm.kind.lang());
+    }
+    match crate::magic::parse_line_magic(&cell.source)? {
+        crate::magic::LineMagic::Bash(_) => Some("bash"),
+        crate::magic::LineMagic::Sh(_) => Some("sh"),
+        crate::magic::LineMagic::Sql { .. } => Some("sql"),
+    }
+}
+
 fn header_line(
     cell: &Cell,
     pick: Pick,
@@ -416,6 +479,9 @@ fn header_line(
     };
     let mut spans =
         vec![gutter_span(cell, pick, theme), Span::styled(format!(" {label} "), label_style)];
+    if let Some(m) = magic_badge(cell) {
+        spans.push(Span::styled(format!("· {m}"), Style::new().fg(theme.accent)));
+    }
     if editing {
         spans.push(Span::styled(" ✎", Style::new().fg(color)));
     }
@@ -427,7 +493,7 @@ fn header_line(
     }
     push_exec_time_span(&mut spans, run, run_elapsed, elapsed, theme);
     let badge = run_corner_badge(run, spin, theme);
-    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
+    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 2);
     let used: usize = spans.iter().map(Span::width).sum();
     let fill = (width as usize).saturating_sub(used + 1 + badge_w);
     if let Some((text, style)) = badge {
@@ -473,6 +539,8 @@ struct FrameLayout {
     ln_w: u16,
     /// The marks sidebar, when there are marks and room for it.
     side: Option<Rect>,
+    /// The NvimTree project explorer sidebar, when open and room for it.
+    tree_area: Option<Rect>,
     marks: Vec<(usize, char)>,
     /// Each cell's first line and height, in lines of the whole notebook.
     starts: Vec<usize>,
@@ -526,6 +594,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         &crate::config::get().ui.colors,
     );
     let lay = layout(app, frame.area());
+    app.view.tree_area = lay.tree_area.unwrap_or_default();
+    if let Some(ta) = lay.tree_area {
+        tree::draw_tree(frame, ta, &mut app.tree, &app.path, &theme);
+    }
     app.view.hit = paint_cells(frame, app, &lay, &theme);
     let cursor_at = paint_cursor(frame, app, &lay);
     if lay.status.height > 0 {
@@ -540,11 +612,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// heights. All of a frame's changes to the view state happen here.
 fn layout(app: &mut App, area: Rect) -> FrameLayout {
     let status_h = match app.status_bar {
-        crate::config::StatusBarMode::Hidden if app.prompt.is_none() && app.confirm.is_none() => 0,
+        crate::config::StatusBarMode::Hidden => 0,
         _ => 1,
     };
     let [body, status] =
         Layout::vertical([Constraint::Min(0), Constraint::Length(status_h)]).areas(area);
+    let (body, tree_area) = if app.tree.open && !app.fullscreen && body.width >= 60 {
+        let [t, b] =
+            Layout::horizontal([Constraint::Length(TREE_W), Constraint::Min(0)]).areas(body);
+        (b, Some(t))
+    } else {
+        (body, None)
+    };
     // marks sidebar on the right, when there are marks and room for it
     let marks = mark_entries(app);
     let (mut body, side) = if crate::config::get().ui.show_marks_sidebar
@@ -677,6 +756,7 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         split_src_scroll,
         ln_w,
         side,
+        tree_area,
         marks,
         starts: Vec::new(),
         heights: Vec::new(),
@@ -730,12 +810,11 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
                     let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
                     let foot = usize::from(output_footer_slot(has_out, &v));
                     1 + v.src
-                        + has_out as usize
+                        + 2 * (has_out as usize)
                         + v.win_rows
                         + loading_row
                         + foot
-                        + has_out as usize
-                        + 1
+                        + gap.max(1)
                 }
             })
             .collect();
@@ -869,10 +948,20 @@ fn append_inline_diag(
 /// (mouse hits).
 fn paint_cells(
     frame: &mut Frame,
-    app: &App,
+    app: &mut App,
     lay: &FrameLayout,
     theme: &UiTheme,
 ) -> Vec<crate::app::Hit> {
+    if app.dashboard.active {
+        dashboard::draw_dashboard(
+            frame,
+            lay.body,
+            &mut app.dashboard,
+            &app.exec.kernel_name,
+            theme,
+        );
+        return Vec::new();
+    }
     if let Some((left, right)) = lay.split {
         return paint_split_cell(frame, app, lay, left, right, theme);
     }
@@ -977,7 +1066,7 @@ fn paint_cells(
                         );
                     }
                 }
-                (wrap_card_row(dim_if_inactive(row, pick(ci)), inner_w, pad, vbar, bstyle), kind)
+                (wrap_card_row(row, inner_w, pad, vbar, bstyle), kind)
             } else if has_out && local == div_row {
                 (
                     card_divider_line(
@@ -1000,10 +1089,16 @@ fn paint_cells(
                     }
                 } else {
                     let out_row = v.win_start + (local - out_start);
-                    block.wrap.rows.get(block.src_rows() + out_row).cloned().unwrap_or_default()
+                    let raw = block
+                        .wrap
+                        .rows
+                        .get(block.src_rows() + out_row)
+                        .cloned()
+                        .unwrap_or_default();
+                    slice_line_cols(raw, block.out_x, inner_w)
                 };
                 (
-                    wrap_card_row(dim_if_inactive(out_line, pick(ci)), inner_w, pad, vbar, bstyle),
+                    wrap_card_row(out_line, inner_w, pad, vbar, bstyle),
                     HitKind::Output,
                 )
             } else if has_foot_slot && local == foot_row {
@@ -1031,14 +1126,26 @@ fn paint_cells(
         } else {
             let has_out = v.win_rows > 0 || v.footer || loading_row > 0;
             let has_foot_slot = output_footer_slot(has_out, &v);
-            let out_div = 1 + v.src;
+            let out_gap = 1 + v.src;
+            let out_div = out_gap + has_out as usize;
             let out_start = out_div + has_out as usize;
             let out_foot = out_start + v.win_rows + loading_row;
-            let out_bot = out_foot + usize::from(has_foot_slot);
-            let bstyle = if pick(ci) == Pick::Off {
-                Style::new().fg(theme.border).add_modifier(Modifier::DIM)
+            let rail_st = if pick(ci) != Pick::Off {
+                Style::new().fg(theme.border_active)
             } else {
-                Style::new().fg(theme.border)
+                Style::new().fg(theme.border).add_modifier(Modifier::DIM)
+            };
+            let paint_out_surface = |mut line: Line<'static>| -> Line<'static> {
+                line.spans.insert(0, Span::styled("│ ", rail_st));
+                if let Some(bg) = theme.panel_bg {
+                    let used = line.width();
+                    let pad = (body.width as usize).saturating_sub(used);
+                    if pad > 0 {
+                        line.spans.push(Span::raw(" ".repeat(pad)));
+                    }
+                    line = line.style(Style::new().bg(bg));
+                }
+                line
             };
             if local == 0 {
                 (
@@ -1087,25 +1194,23 @@ fn paint_cells(
                         );
                     }
                 }
-                row = dim_if_inactive(row, pick(ci));
                 row.spans.insert(0, gutter_span(cell, pick(ci), theme));
                 (row, kind)
+            } else if has_out && local == out_gap {
+                (Line::raw(""), HitKind::Other)
             } else if has_out && local == out_div {
-                let label = " output ";
-                let fill = (body.width as usize).saturating_sub(2 + label.len());
-                (
-                    Line::from(vec![
-                        Span::styled("├─", bstyle),
-                        Span::styled(
-                            label,
-                            Style::new().fg(theme.output).add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled("─".repeat(fill), bstyle),
-                    ]),
-                    HitKind::Output,
-                )
+                let out_tag = match cell.execution_count() {
+                    Some(n) => format!("Out [{n}]"),
+                    None => "output".to_string(),
+                };
+                let tag_style = if pick(ci) != Pick::Off {
+                    Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(theme.muted)
+                };
+                (paint_out_surface(Line::from(Span::styled(out_tag, tag_style))), HitKind::Output)
             } else if has_out && local < out_foot {
-                let mut out_line = if loading_row > 0 && v.win_rows == 0 {
+                let out_line = if loading_row > 0 && v.win_rows == 0 {
                     if local - out_start == loading_row / 2 {
                         Line::styled(
                             format!("{spin} waiting for output…"),
@@ -1116,18 +1221,19 @@ fn paint_cells(
                     }
                 } else {
                     let out_row = v.win_start + (local - out_start);
-                    dim_if_inactive(
-                        block
-                            .wrap
-                            .rows
-                            .get(block.src_rows() + out_row)
-                            .cloned()
-                            .unwrap_or_default(),
-                        pick(ci),
+                    let raw = block
+                        .wrap
+                        .rows
+                        .get(block.src_rows() + out_row)
+                        .cloned()
+                        .unwrap_or_default();
+                    slice_line_cols(
+                        raw,
+                        block.out_x,
+                        (body.width as usize).saturating_sub(GUTTER as usize),
                     )
                 };
-                out_line.spans.insert(0, Span::styled("│ ", bstyle));
-                (out_line, HitKind::Output)
+                (paint_out_surface(out_line), HitKind::Output)
             } else if has_out && has_foot_slot && local == out_foot {
                 if v.footer {
                     let label = if block.collapsed {
@@ -1141,18 +1247,15 @@ fn paint_cells(
                         )
                     };
                     (
-                        Line::from(vec![
-                            Span::styled("│ ", bstyle),
-                            Span::styled(label, Style::new().fg(theme.muted)),
-                        ]),
+                        paint_out_surface(Line::from(Span::styled(
+                            label,
+                            Style::new().fg(theme.muted),
+                        ))),
                         HitKind::Output,
                     )
                 } else {
-                    (Line::styled("│ ", bstyle), HitKind::Output)
+                    (paint_out_surface(Line::raw("")), HitKind::Output)
                 }
-            } else if has_out && local == out_bot {
-                let fill = (body.width as usize).saturating_sub(1);
-                (Line::styled(format!("└{}", "─".repeat(fill)), bstyle), HitKind::Output)
             } else {
                 (Line::raw(""), HitKind::Other) // separator
             }
@@ -1205,7 +1308,7 @@ fn paint_cells(
                 if ol + img.rows as usize <= v.win_start || ol >= v.win_start + v.win_rows {
                     continue;
                 }
-                let out_offset = 1 + 2 * vpad + v.src + 1;
+                let out_offset = if bordered { 1 + 2 * vpad + v.src + 1 } else { 1 + v.src + 2 };
                 let wtop = lay.starts[i] as isize + out_offset as isize - app.view.scroll as isize;
                 let y0 = wtop.max(0);
                 let y1 = (wtop + v.win_rows as isize).min(body.height as isize);
@@ -1345,7 +1448,7 @@ fn paint_fullscreen_stacked(
     } else {
         " output ".to_string()
     };
-    let fill = (out_area.width as usize).saturating_sub(out_title.len() + 3);
+    let fill = (out_area.width as usize).saturating_sub(out_title.width() + 3);
     let mut o_lines = Vec::with_capacity(out_area.height as usize);
     o_lines.push(Line::from(vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
@@ -1502,7 +1605,7 @@ fn paint_split_cell(
     } else {
         " output ".to_string()
     };
-    let fill = (right.width as usize).saturating_sub(out_title.len() + 3);
+    let fill = (right.width as usize).saturating_sub(out_title.width() + 3);
     let mut r_lines = Vec::with_capacity(right.height as usize);
     r_lines.push(Line::from(vec![
         Span::styled(format!("{tl}{h}"), out_bstyle),
@@ -1636,23 +1739,7 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     } else {
         Span::styled("○ idle", Style::new().fg(theme.kernel_idle))
     };
-    // interactive prompt / cmdline / confirm (one-shot notices draw in the top-right toast)
-    let prompt = app.prompt.as_ref().and_then(|p| match p.kind {
-        crate::app::PromptKind::Search => Some(format!("/{}▏", p.buf)),
-        crate::app::PromptKind::SaveAs => Some(format!("save as: {}▏", p.buf)),
-        crate::app::PromptKind::Command => None,
-    });
-    let tail = if let Some(p) = prompt {
-        p
-    } else if let Some(c) =
-        app.editor.as_ref().and_then(|e| e.cmdline()).filter(|c| !c.starts_with(':'))
-    {
-        format!("{c}▏")
-    } else if let Some(q) = &app.confirm {
-        q.question()
-    } else {
-        String::new()
-    };
+    // interactive cmdline/prompts/confirm render in floating overlays (bottom bar stays clean)
     let badge = Style::new().fg(theme.badge_fg).bg(mode_bg).add_modifier(Modifier::BOLD);
     let mut bar_style = Style::new();
     if let Some(bg) = theme.status_bg {
@@ -1669,34 +1756,27 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect, theme: &UiTheme) {
     } else {
         ""
     };
-    let status_line = if app.confirm.is_some() {
-        Line::from(vec![Span::styled(mode_label, badge), Span::raw(format!(" {tail}"))])
+    let mut left_spans = vec![Span::styled(mode_label, badge)];
+    if app.status_bar != crate::config::StatusBarMode::Minimal {
+        let name =
+            if app.is_scratch() { "[scratch]".into() } else { app.path.display().to_string() };
+        let dirty = if app.dirty { " [+]" } else { "" };
+        left_spans.push(Span::raw(format!(" {name}{dirty}")));
+    }
+    let cell_pos = if app.status_bar == crate::config::StatusBarMode::Minimal {
+        format!("{}/{}{fs_tag}", app.selected + 1, app.notebook.cells.len())
     } else {
-        let mut left_spans = vec![Span::styled(mode_label, badge)];
-        if app.status_bar != crate::config::StatusBarMode::Minimal {
-            let name =
-                if app.is_scratch() { "[scratch]".into() } else { app.path.display().to_string() };
-            let dirty = if app.dirty { " [+]" } else { "" };
-            left_spans.push(Span::raw(format!(" {name}{dirty}")));
-        }
-        if !tail.is_empty() {
-            left_spans.push(Span::styled(format!("  {tail}"), Style::new().fg(theme.accent)));
-        }
-        let cell_pos = if app.status_bar == crate::config::StatusBarMode::Minimal {
-            format!("{}/{}{fs_tag}", app.selected + 1, app.notebook.cells.len())
-        } else {
-            format!("cell {}/{}{fs_tag}", app.selected + 1, app.notebook.cells.len())
-        };
-        let left_w: usize = left_spans.iter().map(Span::width).sum();
-        let right_w = cell_pos.width() + 2 + kernel_state.width() + 1;
-        let gap = (status.width as usize).saturating_sub(left_w + right_w).max(2);
-        left_spans.push(Span::raw(" ".repeat(gap)));
-        left_spans.push(Span::styled(cell_pos, Style::new().fg(theme.muted)));
-        left_spans.push(Span::raw("  "));
-        left_spans.push(kernel_state);
-        left_spans.push(Span::raw(" "));
-        Line::from(left_spans)
+        format!("cell {}/{}{fs_tag}", app.selected + 1, app.notebook.cells.len())
     };
+    let left_w: usize = left_spans.iter().map(Span::width).sum();
+    let right_w = cell_pos.width() + 2 + kernel_state.width() + 1;
+    let gap = (status.width as usize).saturating_sub(left_w + right_w).max(2);
+    left_spans.push(Span::raw(" ".repeat(gap)));
+    left_spans.push(Span::styled(cell_pos, Style::new().fg(theme.muted)));
+    left_spans.push(Span::raw("  "));
+    left_spans.push(kernel_state);
+    left_spans.push(Span::raw(" "));
+    let status_line = Line::from(left_spans);
     frame.render_widget(Paragraph::new(status_line).style(bar_style), status);
 }
 
@@ -1763,9 +1843,7 @@ fn paint_overlays(
         Some(Overlay::Pager(pager)) => draw_pager(frame, pager, theme),
         Some(Overlay::OutputMenu(menu)) => draw_output_menu(frame, menu, sel_run, spin, theme),
         Some(Overlay::OutputView(view)) => {
-            if let Some(block) = app.rendered.blocks.get(app.selected) {
-                draw_output_view(frame, view, app.selected, block, theme);
-            }
+            draw_output_view(frame, view, app.selected, &app.rendered, theme);
         }
         Some(Overlay::ImagePopup(popup)) => {
             draw_image_popup(frame, popup, popup_run, spin, &app.rendered, theme);
@@ -1782,15 +1860,41 @@ fn paint_overlays(
         }
         None => {}
     }
-    if let Some(p) = &app.prompt
-        && p.kind == crate::app::PromptKind::Command
-    {
-        let found = crate::app::cmd_completions(p.typed(), &app.exec.installed);
-        draw_cmdline(frame, &p.buf, &found, p.menu.as_ref().map(|m| m.1), theme);
-    } else if let Some(c) =
-        app.editor.as_ref().and_then(|e| e.cmdline()).and_then(|c| c.strip_prefix(':'))
-    {
-        draw_cmdline(frame, c, &[], None, theme); // nvim's own `:` line, same look
+    if let Some(p) = &app.prompt {
+        match p.kind {
+            crate::app::PromptKind::Command => {
+                let found = crate::app::cmd_completions(p.typed(), &app.exec.installed);
+                draw_cmdline(
+                    frame,
+                    " Cmdline ",
+                    "› ",
+                    &p.buf,
+                    &found,
+                    p.menu.as_ref().map(|m| m.1),
+                    theme,
+                );
+            }
+            crate::app::PromptKind::Search => {
+                draw_cmdline(frame, " Search ", "/ ", &p.buf, &[], None, theme);
+            }
+            crate::app::PromptKind::SaveAs => {
+                draw_cmdline(frame, " Save As ", "› ", &p.buf, &[], None, theme);
+            }
+            crate::app::PromptKind::TreeNew => {
+                draw_cmdline(frame, " New File (trailing / = dir) ", "› ", &p.buf, &[], None, theme);
+            }
+            crate::app::PromptKind::TreeRename => {
+                draw_cmdline(frame, " Rename ", "› ", &p.buf, &[], None, theme);
+            }
+        }
+    } else if let Some(c) = app.editor.as_ref().and_then(|e| e.cmdline()) {
+        if let Some(cmd) = c.strip_prefix(':') {
+            draw_cmdline(frame, " Cmdline ", "› ", cmd, &[], None, theme);
+        } else if let Some(pat) = c.strip_prefix('/') {
+            draw_cmdline(frame, " Search ", "/ ", pat, &[], None, theme);
+        } else {
+            draw_cmdline(frame, " Cmdline ", "", c, &[], None, theme);
+        }
     }
     if let Some(side) = lay.side {
         draw_marks(frame, side, app, &lay.marks, theme);
@@ -1810,7 +1914,14 @@ fn paint_overlays(
     {
         draw_prefix_hint(frame, app, body, theme);
     }
-    if let Some(msg) = &app.message
+    if let Some(confirm) = &app.confirm
+        && app.overlay.is_none()
+        && app.prompt.is_none()
+        && app.stdin_req.is_none()
+        && app.kernel_pick.is_none()
+    {
+        overlays::draw_confirm(frame, confirm, body, theme);
+    } else if let Some(msg) = &app.message
         && app.overlay.is_none()
         && app.prompt.is_none()
         && app.confirm.is_none()
@@ -1878,6 +1989,8 @@ fn draw_marks(frame: &mut Frame, area: Rect, app: &App, marks: &[(usize, char)],
 /// completions `found` (line, note) hang below it, `chosen` highlighted.
 fn draw_cmdline(
     frame: &mut Frame,
+    title: &str,
+    prefix: &str,
     text: &str,
     found: &[(String, &str)],
     chosen: Option<usize>,
@@ -1891,18 +2004,19 @@ fn draw_cmdline(
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(accent)
-        .title(Line::styled(" Cmdline ", accent).centered())
+        .title(Line::styled(title, accent).centered())
         .padding(Padding::horizontal(1));
     let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
     // keep the tail (and the cursor) inside the box when the line outgrows it
-    let room = (inner.width as usize).saturating_sub(3);
+    let prefix_w = prefix.width();
+    let room = (inner.width as usize).saturating_sub(prefix_w + 1);
     let skip = text.chars().count().saturating_sub(room);
     let tail: String = text.chars().skip(skip).collect();
-    frame.set_cursor_position((inner.x + 2 + tail.width() as u16, inner.y));
+    frame.set_cursor_position((inner.x + prefix_w as u16 + tail.width() as u16, inner.y));
     frame.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled("› ", accent), Span::raw(tail)])),
+        Paragraph::new(Line::from(vec![Span::styled(prefix, accent), Span::raw(tail)])),
         inner,
     );
     // the completions: as many rows as fit below, scrolled to the chosen one

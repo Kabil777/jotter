@@ -2,6 +2,50 @@
 
 use super::*;
 
+/// Maximum number of recent notebooks persisted for NvDash.
+const RECENT_CAP: usize = 9;
+
+fn recent_file_path() -> Option<PathBuf> {
+    crate::config::state_dir().map(|d| d.join("recent.json"))
+}
+
+/// Load recent existing notebook paths from `store`.
+pub fn load_recent_from(store: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(text) = std::fs::read_to_string(store) else { return Vec::new() };
+    let Ok(paths) = serde_json::from_str::<Vec<PathBuf>>(&text) else { return Vec::new() };
+    paths.into_iter().filter(|p| p.is_file()).take(RECENT_CAP).collect()
+}
+
+/// Load recent existing notebook paths from `state_dir()/recent.json`.
+pub fn load_recent_notebooks() -> Vec<PathBuf> {
+    recent_file_path().map(|p| load_recent_from(&p)).unwrap_or_default()
+}
+
+/// Record `path` at the front of `store` (no-op for scratchpads).
+pub fn record_recent_to(store: &std::path::Path, path: &std::path::Path) {
+    if path.as_os_str().is_empty() || !path.is_file() {
+        return;
+    }
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut items = load_recent_from(store);
+    items.retain(|p| p != &abs);
+    items.insert(0, abs);
+    items.truncate(RECENT_CAP);
+    if let Some(parent) = store.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&items) {
+        let _ = std::fs::write(store, json);
+    }
+}
+
+/// Record `path` at the front of `state_dir()/recent.json` (no-op for scratchpads).
+pub fn record_recent_notebook(path: &std::path::Path) {
+    if let Some(store) = recent_file_path() {
+        record_recent_to(&store, path);
+    }
+}
+
 pub(super) fn mtime(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
@@ -174,6 +218,43 @@ impl App {
         Ok(())
     }
 
+    /// Open `target` (.ipynb or .py) in-place, prompting if the current notebook is dirty.
+    pub(super) fn open_path(&mut self, target: PathBuf, force: bool) {
+        if !force && self.dirty {
+            self.confirm = Some(Confirm::OpenUnsaved(target));
+            return;
+        }
+        let nb = match Notebook::open(&target) {
+            Ok(nb) => nb,
+            Err(e) => {
+                self.message = Some(format!("open failed: {e}"));
+                return;
+            }
+        };
+        if let Some(ed) = self.editor.take()
+            && let Some(s) = ed.into_session()
+        {
+            self.nvim = Some(s);
+        }
+        self.notebook = nb;
+        self.path = target;
+        self.rendered.rebuild_all(&self.notebook);
+        self.selected = 0;
+        self.view.scroll = 0;
+        self.view.last_selected = None;
+        self.view.manual_scroll = false;
+        self.visual = None;
+        self.forget_executions();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+        self.dirty = false;
+        self.autosave_pending = false;
+        self.disk_mtime = mtime(&self.path);
+        self.dashboard.active = false;
+        record_recent_notebook(&self.path);
+        self.message = Some(format!("opened {}", self.path.display()));
+    }
+
     /// `:w` from inside a cell: commit its text, then save like `w` (`:w!`
     /// like `W`), with the on-disk-change refusal phrased in the editor's terms.
     pub(super) fn write_from_editor(&mut self, source: String, force: bool) -> bool {
@@ -208,6 +289,7 @@ impl App {
                 self.dirty = false;
                 self.autosave_pending = false;
                 self.disk_mtime = mtime(&self.path);
+                record_recent_notebook(&self.path);
                 let _ = std::fs::remove_file(self.autosave_path());
                 self.message = Some(match formatted {
                     Some(f) => format!("saved {} · {f}", self.path.display()),

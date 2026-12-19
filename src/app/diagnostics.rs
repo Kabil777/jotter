@@ -335,13 +335,31 @@ impl App {
             return;
         }
         let Some(cell) = self.notebook.cells.get(self.selected) else { return };
-        if cell.cell_type != "code" || crate::ui::notebook_language(&self.notebook) != "python" {
+        if cell.cell_type != "code" {
+            return;
+        }
+        let Some(source) = self.active_cell_source_string() else { return };
+        let sql_check = if let Some(cm) = crate::magic::parse_cell_magic(&source)
+            && cm.kind == crate::magic::MagicKind::Sql
+        {
+            let flags = crate::magic::parse_sql_args(cm.args);
+            let (dialect, _) = self.resolve_sql_dsn(flags.dsn.as_deref());
+            Some((dialect, cm.body.to_string(), 1usize))
+        } else if let Some(crate::magic::LineMagic::Sql { args, query }) =
+            crate::magic::parse_line_magic(&source)
+        {
+            let flags = crate::magic::parse_sql_args(args);
+            let (dialect, _) = self.resolve_sql_dsn(flags.dsn.as_deref());
+            Some((dialect, query.to_string(), 0usize))
+        } else {
+            None
+        };
+        if sql_check.is_none() && crate::ui::notebook_language(&self.notebook) != "python" {
             return;
         }
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;
         };
-        let Some(source) = self.active_cell_source_string() else { return };
         let cell_id = self.active_cell_id(self.selected);
         let key = (cell_id.clone(), source.clone());
         if self.diag.last_scheduled.as_ref() == Some(&key) {
@@ -350,6 +368,43 @@ impl App {
         self.diag.last_scheduled = Some(key);
         self.diag.pending_gen = self.diag.pending_gen.wrapping_add(1);
         let epoch = self.diag.pending_gen;
+
+        if let Some((dialect, body, line_offset)) = sql_check {
+            if !self.sql_lsp_checked && tokio::runtime::Handle::try_current().is_ok() {
+                self.sql_lsp_checked = true;
+                self.sql_lsp = crate::lsp::SqlLsp::spawn(
+                    &crate::config::get().sql.lsp,
+                    self.exec.events_tx.clone(),
+                );
+            }
+            if self.sql_lsp.is_some() {
+                let uri = format!("jotter://cell/{cell_id}.sql");
+                let (_, target) = self.resolve_sql_dsn(None);
+                if let Some(lsp) = &mut self.sql_lsp {
+                    lsp.configure_dialect(dialect, &target);
+                    lsp.sync_doc(&uri, &body);
+                }
+            }
+            let tx = self.exec.events_tx.clone();
+            handle.spawn(async move {
+                let items = crate::magic::check_sql_syntax(dialect, &body)
+                    .map(|err| {
+                        vec![Diagnostic {
+                            line: err.line + line_offset,
+                            severity: DiagSeverity::Error,
+                            message: err.message,
+                        }]
+                    })
+                    .unwrap_or_default();
+                let _ = tx.send(crate::kernel::Event::Diagnostics {
+                    epoch,
+                    cell_id,
+                    source,
+                    items,
+                });
+            });
+            return;
+        }
 
         let mut prior_names = HashSet::new();
         let mut later_names = HashSet::new();

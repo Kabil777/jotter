@@ -5,6 +5,8 @@ mod gendocs;
 mod kernel;
 mod latex;
 mod log;
+mod lsp;
+mod magic;
 mod notebook;
 mod nvim;
 mod percent;
@@ -329,8 +331,23 @@ async fn run(
                 // redraw; a frame per key would cost a full redraw each.
                 // Mouse and other events still draw at once: mouse hits
                 // resolve against the last frame.
+                // Keys and scroll wheel ticks that arrived together (paste, macro,
+                // repeat, trackpad scroll) are drained before a single redraw so
+                // rendering never falls behind the input queue.
+                let mut drained = 0usize;
                 loop {
-                    let is_key = matches!(event, Event::Key(_) | Event::Paste(_));
+                    let batchable = matches!(
+                        event,
+                        Event::Key(_)
+                            | Event::Paste(_)
+                            | Event::Mouse(crossterm::event::MouseEvent {
+                                kind: crossterm::event::MouseEventKind::ScrollUp
+                                    | crossterm::event::MouseEventKind::ScrollDown
+                                    | crossterm::event::MouseEventKind::ScrollLeft
+                                    | crossterm::event::MouseEventKind::ScrollRight,
+                                ..
+                            })
+                    );
                     match on_term_event(app, event) {
                         Action::None => {}
                         Action::ExternalEdit => {
@@ -339,7 +356,12 @@ async fn run(
                         }
                         Action::Copy(text) => osc52(&text),
                     }
-                    if !is_key || app.should_quit || !crossterm::event::poll(std::time::Duration::ZERO)? {
+                    drained += 1;
+                    if !batchable
+                        || drained >= 64
+                        || app.should_quit
+                        || !crossterm::event::poll(std::time::Duration::ZERO)?
+                    {
                         break;
                     }
                     event = crossterm::event::read()?;

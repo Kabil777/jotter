@@ -39,6 +39,13 @@ const SETUP: Duration = Duration::from_secs(10);
 /// the UI for the full startup budget.
 const OPEN: Duration = Duration::from_millis(1500);
 
+/// Quit intent emitted by the embedded Neovim backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuitRequest {
+    LeaveCell { discard: bool },
+    QuitApp { force: bool },
+}
+
 /// Editor mode, coarse enough for rendering (chip, cursor shape, selection).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum ModeKind {
@@ -210,14 +217,15 @@ impl Backend {
         }
     }
 
-    /// Quit intent from inside nvim (`:q`, `:wq`, `ZZ`, ...): leave the cell.
-    /// `Some(true)` = discard the edit (`:q!`, `ZQ`) instead of committing.
-    pub fn take_quit_request(&mut self) -> Option<bool> {
+    /// Quit intent from inside nvim (`:q`, `:wq`, `ZZ`, ...: leave cell; `:qa`, `:qa!`: quit app).
+    pub fn take_quit_request(&mut self) -> Option<QuitRequest> {
         match self {
             Backend::Builtin(_) => None,
             Backend::Nvim(c) => match c.session.rpc.quit_requested.swap(0, Ordering::Relaxed) {
-                1 => Some(false),
-                2 => Some(true),
+                1 => Some(QuitRequest::LeaveCell { discard: false }),
+                2 => Some(QuitRequest::LeaveCell { discard: true }),
+                3 => Some(QuitRequest::QuitApp { force: false }),
+                4 => Some(QuitRequest::QuitApp { force: true }),
                 _ => None,
             },
         }
@@ -365,6 +373,8 @@ impl Rpc {
                         }
                         Some("jotter_quit") => qflag.store(1, Ordering::Relaxed),
                         Some("jotter_bail") => qflag.store(2, Ordering::Relaxed),
+                        Some("jotter_qa") => qflag.store(3, Ordering::Relaxed),
+                        Some("jotter_qa_force") => qflag.store(4, Ordering::Relaxed),
                         _ => {}
                     },
                     _ => {}
@@ -451,6 +461,7 @@ impl NvimSession {
         let mut setup = format!(
             "autocmd BufWriteCmd jotter://* call rpcnotify({chan}, 'jotter_write', v:cmdbang) | setlocal nomodified\n\
              command! -bang JotterQ call rpcnotify({chan}, <bang>0 ? 'jotter_bail' : 'jotter_quit')\n\
+             command! -bang JotterQa call rpcnotify({chan}, <bang>0 ? 'jotter_qa_force' : 'jotter_qa')\n\
              command! -bang JotterWq call rpcnotify({chan}, 'jotter_write', <bang>0) | call rpcnotify({chan}, 'jotter_quit')\n\
              nnoremap ZZ <Cmd>JotterWq<CR>\n\
              nnoremap ZQ <Cmd>JotterQ!<CR>\n"
@@ -472,8 +483,8 @@ impl NvimSession {
         }
         for (ab, cmd) in [
             ("q", "JotterQ"),
-            ("qa", "JotterQ"),
-            ("qall", "JotterQ"),
+            ("qa", "JotterQa"),
+            ("qall", "JotterQa"),
             ("quit", "JotterQ"),
             ("wq", "JotterWq"), // -bang: :wq! means "write even if readonly", never discard
             ("wqa", "JotterWq"),
@@ -1084,14 +1095,15 @@ mod tests {
         };
         assert_eq!(cmd(":w!"), (Some(true), None));
         assert_eq!(cmd(":update"), (None, None)); // nothing modified: no write
-        assert_eq!(cmd(":q"), (None, Some(false)));
-        assert_eq!(cmd(":q!"), (None, Some(true)));
-        assert_eq!(cmd(":wq"), (Some(false), Some(false)));
-        assert_eq!(cmd(":wq!"), (Some(true), Some(false))); // write-forced, not discard
-        assert_eq!(cmd(":x"), (Some(false), Some(false)));
-        assert_eq!(cmd(":qa"), (None, Some(false)));
-        assert_eq!(cmd("ZZ"), (Some(false), Some(false))); // plain keys + noop Enter
-        assert_eq!(cmd("ZQ"), (None, Some(true)));
+        assert_eq!(cmd(":q"), (None, Some(QuitRequest::LeaveCell { discard: false })));
+        assert_eq!(cmd(":q!"), (None, Some(QuitRequest::LeaveCell { discard: true })));
+        assert_eq!(cmd(":wq"), (Some(false), Some(QuitRequest::LeaveCell { discard: false })));
+        assert_eq!(cmd(":wq!"), (Some(true), Some(QuitRequest::LeaveCell { discard: false }))); // write-forced, not discard
+        assert_eq!(cmd(":x"), (Some(false), Some(QuitRequest::LeaveCell { discard: false })));
+        assert_eq!(cmd(":qa"), (None, Some(QuitRequest::QuitApp { force: false })));
+        assert_eq!(cmd(":qa!"), (None, Some(QuitRequest::QuitApp { force: true })));
+        assert_eq!(cmd("ZZ"), (Some(false), Some(QuitRequest::LeaveCell { discard: false }))); // plain keys + noop Enter
+        assert_eq!(cmd("ZQ"), (None, Some(QuitRequest::LeaveCell { discard: true })));
         assert_eq!(b.take_quit_request(), None);
         // nvim survived all of it: a real edit still round-trips
         b.input(key(KeyCode::Char('x'), KeyModifiers::NONE)).unwrap();

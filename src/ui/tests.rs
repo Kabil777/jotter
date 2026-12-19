@@ -1389,12 +1389,152 @@ fn output_menu_and_viewer_render_and_filter() {
     let mut block = CellBlock::empty();
     block.lines = vec![Line::raw("src"), Line::raw("alpha line"), Line::raw("beta line")];
     block.src_lines = 1;
-    let mut view =
-        crate::app::OutputView { top: 0, x: 0, wrap: true, filter: "beta".into(), typing: false };
-    t.draw(|f| draw_output_view(f, &mut view, 0, &block, &theme)).unwrap();
+    let mut rendered =
+        Rendered::build(&crate::notebook::Notebook::new_empty(), None, std::path::PathBuf::new());
+    rendered.blocks[0] = block;
+    let mut view = crate::app::OutputView { filter: "beta".into(), ..Default::default() };
+    t.draw(|f| draw_output_view(f, &mut view, 0, &rendered, &theme)).unwrap();
     let view_text = buffer_rows(&t).join("\n");
     assert!(view_text.contains("beta line"));
-    assert!(!view_text.contains("alpha line"));
+    assert!(view_text.contains("[1/1]"));
+}
+
+#[test]
+fn csv_parser_handles_quotes_delimiters_and_nulls() {
+    let raw = "name,score,note\n\"Alice, B.\",42,\"said \"\"hi\"\"\"\nBob,NaN,\n";
+    let tbl = super::csv::parse_csv(raw, super::CsvDelimiter::Auto, true).unwrap();
+    assert_eq!(tbl.delimiter, ',');
+    assert_eq!(tbl.headers, vec!["name", "score", "note"]);
+    assert_eq!(tbl.nrows(), 2);
+    assert_eq!(tbl.rows[0], vec!["Alice, B.", "42", "said \"hi\""]);
+    assert!(super::csv::is_null(&tbl.rows[1][1]));
+    assert!(super::csv::is_null(&tbl.rows[1][2]));
+    assert_eq!(super::csv::parse_number(" 42 "), Some(42.0));
+    assert_eq!(
+        super::csv::compare_cells("2", "10"),
+        std::cmp::Ordering::Less,
+        "numeric sort puts 2 before 10"
+    );
+
+    let tsv = "a\tb\tc\n1\t2\t3\n4\t5\t6\n";
+    let tsv_tbl = super::csv::parse_csv(tsv, super::CsvDelimiter::Auto, true).unwrap();
+    assert_eq!(tsv_tbl.delimiter, '\t');
+    assert_eq!(tsv_tbl.ncols(), 3);
+}
+
+#[test]
+fn csv_and_json_outputs_render_richly_inline() {
+    let rendered =
+        Rendered::build(&crate::notebook::Notebook::new_empty(), None, std::path::PathBuf::new());
+    let mut cell = crate::notebook::Cell::new_code();
+    cell.outputs = Some(vec![
+        serde_json::json!({
+            "output_type": "stream",
+            "name": "stdout",
+            "text": ["loading...\n"]
+        }),
+        serde_json::json!({
+            "output_type": "execute_result",
+            "data": {
+                "text/csv": ["city,pop\nParis,2161000\nLyon,513275\n"],
+                "text/plain": ["fallback"]
+            }
+        }),
+        serde_json::json!({
+            "output_type": "display_data",
+            "data": {
+                "application/json": {"ok": true, "count": 2}
+            }
+        }),
+    ]);
+    let block = rendered.render_cell(&cell, false, false);
+    let text: Vec<String> = block.lines[block.src_lines..].iter().map(|l| l.to_string()).collect();
+    let joined = text.join("\n");
+    assert!(joined.contains("── [csv] ──"), "multi-output badge: {joined}");
+    assert!(joined.contains("── [json] ──"), "multi-output json badge: {joined}");
+    assert!(joined.contains("city"), "csv header: {joined}");
+    assert!(joined.contains("2 rows × 2 cols"), "csv footer: {joined}");
+    assert!(joined.contains("\"ok\": true"), "pretty json: {joined}");
+}
+
+#[test]
+fn output_view_csv_explorer_and_mime_switching() {
+    let mut rendered =
+        Rendered::build(&crate::notebook::Notebook::new_empty(), None, std::path::PathBuf::new());
+    let mut cell = crate::notebook::Cell::new_code();
+    cell.outputs = Some(vec![serde_json::json!({
+        "output_type": "execute_result",
+        "data": {
+            "text/csv": ["name,val\nzoe,2\nalpha,10\n"],
+            "text/plain": ["plain fallback"]
+        }
+    })]);
+    rendered.blocks.push(rendered.render_cell(&cell, false, false));
+    let reps = super::collect_output_reps(&cell);
+    let csv_idx = reps.iter().position(|r| r.kind == super::OutputRepKind::Csv).unwrap();
+    let mut view = crate::app::OutputView {
+        reps,
+        rep_idx: csv_idx,
+        csv_sort_col: Some(1),
+        csv_sort_order: super::SortOrder::Asc,
+        ..Default::default()
+    };
+    let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(72, 12)).unwrap();
+    t.draw(|f| draw_output_view(f, &mut view, 0, &rendered, &theme)).unwrap();
+    let screen = buffer_rows(&t).join("\n");
+    assert!(screen.contains("csv · cell 1 · 2×2"), "title: {screen}");
+    assert!(screen.contains("val ▲"), "sort indicator: {screen}");
+    // Sorted ascending numerically: zoe (2) before alpha (10).
+    let zoe_pos = screen.find("zoe").unwrap();
+    let alpha_pos = screen.find("alpha").unwrap();
+    assert!(zoe_pos < alpha_pos, "2 should sort before 10: {screen}");
+}
+
+#[test]
+fn inline_output_horizontal_scroll_and_wrap_toggle() {
+    let prev = super::output_wrap();
+    assert!(!super::set_output_wrap(Some(false)));
+    let mut block = CellBlock::empty();
+    block.lines = vec![Line::raw("src"), Line::raw("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ")];
+    block.src_lines = 1;
+    block.rendered = true;
+    block.rewrap(20, 2, 2);
+    assert_eq!(block.out_len(), 1, "unwrapped output stays 1 row");
+    block.scroll_output_x(10);
+    assert_eq!(block.out_x, 10);
+    let sliced = super::slice_line_cols(block.wrap.rows[1].clone(), block.out_x, 8);
+    assert_eq!(sliced.to_string(), "ABCDEFGH");
+    super::set_output_wrap(Some(prev));
+}
+
+#[test]
+fn magic_cells_route_cell_lang_and_render_header_badge() {
+    let mut nb = crate::notebook::Notebook::new_empty();
+    nb.cells[0].source = "%%sql\nSELECT 1;".into();
+    let mut rendered = Rendered::build(&nb, None, std::path::PathBuf::new());
+    assert_eq!(rendered.cell_lang(&nb.cells[0]), "sql");
+    assert_eq!(rendered.edit_suffix(&nb.cells[0]), "sql");
+
+    nb.cells[0].source = "%%bash\necho hi".into();
+    assert_eq!(rendered.cell_lang(&nb.cells[0]), "bash");
+
+    rendered.relayout(60, &nb);
+    let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+    let top = card_top_line(
+        &nb.cells[0],
+        Pick::Selected,
+        None,
+        None,
+        "⠋",
+        false,
+        None,
+        String::new(),
+        60,
+        crate::config::BorderStyle::Rounded,
+        &theme,
+    );
+    assert!(top.to_string().contains("· bash"), "header badge: {top}");
 }
 
 #[test]
@@ -1829,6 +1969,15 @@ fn notify_toast_renders_top_right_and_status_aligns_with_theme() {
     let err_rows = buffer_rows(&terminal);
     assert!(err_rows[2].contains("Error"), "{}", err_rows[2]);
     assert!(err_rows[4].contains("permission denied"), "{}", err_rows[4]);
+
+    // Confirm::Quit renders in the floating top-right toast, keeping the bottom status bar clean.
+    app.confirm = Some(crate::app::Confirm::Quit);
+    terminal.draw(|f| draw(f, &mut app)).unwrap();
+    let confirm_rows = buffer_rows(&terminal);
+    assert!(confirm_rows[2].contains("Unsaved Changes"), "{}", confirm_rows[2]);
+    assert!(confirm_rows[5].contains("[s] save & quit"), "{}", confirm_rows[5]);
+    assert!(!confirm_rows[19].contains("unsaved"), "{}", confirm_rows[19]);
+    assert!(confirm_rows[19].contains("cell 1/1"), "{}", confirm_rows[19]);
 }
 
 #[test]
@@ -1959,4 +2108,40 @@ fn streaming_output_reuses_unchanged_images_and_shows_loaders() {
     term.draw(|f| draw(f, &mut app)).unwrap();
     let img_screen = buffer_rows(&term).join("\n");
     assert!(img_screen.contains("Waiting for image output"), "{img_screen}");
+}
+
+#[test]
+fn nvdash_and_project_tree_render_snapshots() {
+    let dir = std::env::temp_dir().join(format!("jotter-ui-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let nb = dir.join("demo.ipynb");
+    let empty_nb = serde_json::json!({"cells": [], "metadata": {}, "nbformat": 4, "nbformat_minor": 5});
+    std::fs::write(&nb, empty_nb.to_string()).unwrap();
+    std::fs::write(dir.join("helper.py"), "pass\n").unwrap();
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(std::path::PathBuf::new(), None, tx).unwrap();
+    app.dashboard.recent = vec![nb];
+    app.tree = crate::ui::ProjectTree::new(dir.clone());
+
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let dash_screen = buffer_rows(&term).join("\n");
+    assert!(dash_screen.contains("New scratchpad notebook"), "{dash_screen}");
+    assert!(dash_screen.contains("Browse project tree"), "{dash_screen}");
+    assert!(dash_screen.contains("demo.ipynb"), "{dash_screen}");
+
+    app.tree.open = true;
+    app.tree.focused = true;
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let tree_screen = buffer_rows(&term).join("\n");
+    assert_eq!(app.view.tree_area.width, crate::ui::TREE_W);
+    assert!(tree_screen.contains("nb "), "{tree_screen}");
+    assert!(tree_screen.contains("demo.ipynb"), "{tree_screen}");
+    assert!(tree_screen.contains("py "), "{tree_screen}");
+    assert!(tree_screen.contains("helper.py"), "{tree_screen}");
+    assert!(tree_screen.contains('│'), "{tree_screen}");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

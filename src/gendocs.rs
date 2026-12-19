@@ -98,7 +98,7 @@ fn doc_type(ty: &str) -> &'static str {
         "bool" => "boolean",
         "String" | "Option<String>" | "EditorChoice" | "UiThemePreset" | "CellStyle"
         | "BorderStyle" | "StatusBarMode" | "FullscreenLayout" | "PrefixHint" => "string",
-        "UiConfig" | "UiColors" => "table",
+        "UiConfig" | "UiColors" | "SqlConfig" => "table",
         "f32" => "number",
         _ => "integer",
     }

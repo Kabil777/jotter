@@ -97,20 +97,45 @@ pub enum Confirm {
     Restart,
     /// An autosave differs from the file (crashed session?): restore it?
     Recover(Box<Notebook>, String),
+    /// Opening another notebook while current has unsaved changes.
+    OpenUnsaved(PathBuf),
+    /// Deleting a file or empty directory from the project tree.
+    DeletePath(PathBuf),
 }
 
 impl Confirm {
-    pub fn question(&self) -> String {
+    pub fn title(&self) -> &'static str {
         match self {
-            Confirm::Quit => "unsaved changes — s: save & quit · q: discard · else cancel".into(),
+            Confirm::Quit => "Unsaved Changes",
+            Confirm::Reload => "File Changed",
+            Confirm::Restart => "Restart Kernel",
+            Confirm::Recover(_, _) => "Autosave Recovery",
+            Confirm::OpenUnsaved(_) => "Unsaved Changes",
+            Confirm::DeletePath(_) => "Delete File",
+        }
+    }
+
+    pub fn prompt_body(&self) -> (&'static str, &'static str) {
+        match self {
+            Confirm::Quit => {
+                ("Notebook has unsaved changes.", "[s] save & quit  [q/d] discard  [Esc] cancel")
+            }
             Confirm::Reload => {
-                "file changed on disk — l: load it (discard mine) · any other key: keep mine".into()
+                ("File changed on disk since open.", "[l] reload from disk  [any] keep mine")
             }
             Confirm::Restart => {
-                "restart kernel? R: restart · a: restart & run all · else cancel".into()
+                ("Restart the active kernel?", "[R] restart  [a] restart & run all  [Esc] cancel")
             }
             Confirm::Recover(_, summary) => {
-                format!("{summary} — r: restore · d: delete · else keep")
+                // Match static lifetime; draw_confirm renders `summary` directly.
+                let _ = summary;
+                ("Unsaved autosave found.", "[r] restore  [d] delete  [any] keep")
+            }
+            Confirm::OpenUnsaved(_) => {
+                ("Current notebook has unsaved changes.", "[s] save & open  [d] discard & open  [Esc] cancel")
+            }
+            Confirm::DeletePath(_) => {
+                ("Delete selected path from disk?", "[y/d] delete  [Esc] cancel")
             }
         }
     }
@@ -122,6 +147,10 @@ pub enum PromptKind {
     SaveAs,
     /// `:` command line (vim ex commands, see `App::ex_command`).
     Command,
+    /// `a` in project tree: create file or directory (trailing `/`).
+    TreeNew,
+    /// `r` in project tree: rename selected entry.
+    TreeRename,
 }
 
 /// Active two-key prefix waiting on its second key in normal mode.
@@ -188,6 +217,47 @@ pub struct OutputView {
     pub wrap: bool,
     pub filter: String,
     pub typing: bool,
+    /// Current match index for `n` / `N` navigation.
+    pub match_idx: usize,
+    /// Show line numbers in text/MIME view (`#`).
+    pub line_numbers: bool,
+    /// Available MIME representations for this cell (`m` cycles).
+    pub reps: Vec<crate::ui::OutputRep>,
+    pub rep_idx: usize,
+    /// Interactive CSV explorer state (active when current rep is `Csv`).
+    pub csv_delim: crate::ui::CsvDelimiter,
+    pub csv_header: bool,
+    pub csv_col: usize,
+    pub csv_col_offset: usize,
+    pub csv_row: usize,
+    pub csv_sort_col: Option<usize>,
+    pub csv_sort_order: crate::ui::SortOrder,
+    /// Ephemeral status note shown in the title bar.
+    pub note: Option<String>,
+}
+
+impl Default for OutputView {
+    fn default() -> Self {
+        Self {
+            top: 0,
+            x: 0,
+            wrap: true,
+            filter: String::new(),
+            typing: false,
+            match_idx: 0,
+            line_numbers: false,
+            reps: Vec::new(),
+            rep_idx: 0,
+            csv_delim: crate::ui::CsvDelimiter::Auto,
+            csv_header: true,
+            csv_col: 0,
+            csv_col_offset: 0,
+            csv_row: 0,
+            csv_sort_col: None,
+            csv_sort_order: crate::ui::SortOrder::None,
+            note: None,
+        }
+    }
 }
 
 /// A single decoded output image inside `Overlay::ImagePopup`.
@@ -270,6 +340,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("q", "leave the cell, or quit"),
     ("q!", "discard the edit, or quit without saving"),
     ("qa", "quit"),
+    ("qa!", "quit without saving"),
     ("saveas", "save as: saveas file"),
     ("kernel", "switch kernel: pick one, or kernel name"),
     ("rows", "output rows shown: rows 30, or rows for the config's"),
@@ -290,6 +361,10 @@ const COMMANDS: &[(&str, &str)] = &[
     ("imagepopup", "toggle popup mode for output images"),
     ("hint", "prefix hint popup: bottom-right, bottom-left, off"),
     ("saveimage", "save cell image output to temp dir"),
+    ("sql", "set/show SQL connection: sql [dsn|alias|reset]"),
+    ("connect", "connect SQL session: connect <dsn|alias>"),
+    ("dash", "open NvDash startup pane"),
+    ("tree", "toggle project file tree sidebar"),
 ];
 
 /// Completions of the `:` line `typed`, as (whole line, note): commands that
@@ -303,6 +378,30 @@ pub fn cmd_completions(typed: &str, kernels: &[String]) -> Vec<(String, &'static
             .filter(|k| k.to_lowercase().contains(&name))
             .map(|k| (format!("kernel {k}"), ""))
             .collect();
+    }
+    if let Some((cmd, rest)) = typed
+        .strip_prefix("sql ")
+        .map(|r| ("sql", r))
+        .or_else(|| typed.strip_prefix("connect ").map(|r| ("connect", r)))
+    {
+        let q = rest.trim().to_lowercase();
+        let mut out: Vec<(String, &'static str)> = crate::config::get()
+            .sql
+            .connections
+            .keys()
+            .filter(|a| a.to_lowercase().contains(&q))
+            .map(|a| (format!("{cmd} {a}"), "configured SQL alias"))
+            .collect();
+        for (preset, note) in [
+            ("sqlite:///:memory:", "in-memory SQLite"),
+            ("duckdb://:memory:", "in-memory DuckDB"),
+            ("reset", "reset to default DSN"),
+        ] {
+            if preset.contains(&q) {
+                out.push((format!("{cmd} {preset}"), note));
+            }
+        }
+        return out;
     }
     COMMANDS
         .iter()
@@ -334,7 +433,7 @@ pub struct Exec {
     /// Reruns whose previous outputs stay visible until new output arrives,
     /// `RUN_VISUAL_DELAY` elapses, or execution finishes cleanly.
     pub pending_rerun_clear: HashMap<String, usize>,
-    kernel_name: String,
+    pub kernel_name: String,
     /// Names of the installed kernels, as of the last launch.
     pub installed: Vec<String>,
     events_tx: mpsc::UnboundedSender<Event>,
@@ -359,6 +458,8 @@ pub struct Exec {
     /// Executions the kernel has actually started (vs still queued), with
     /// their start time for the gutter timing display.
     pub started: HashMap<String, Instant>,
+    /// Cancellation channels for native `%%bash`/`%%sql` subprocesses (`Ctrl+c`).
+    pub(super) native_interrupt: HashMap<String, tokio::sync::oneshot::Sender<()>>,
 }
 
 /// Scroll position and the geometry of the last draw (mouse support).
@@ -370,6 +471,8 @@ pub struct View {
     pub hit: Vec<Hit>,
     /// Notebook body area of the last draw.
     pub body: Rect,
+    /// Project tree sidebar area of the last draw (`Rect::default()` when closed).
+    pub tree_area: Rect,
     /// View was wheel-scrolled: draw must not snap back to the selection.
     pub manual_scroll: bool,
     /// `zz`/`zt`/`zb`: where the next draw puts the selected cell.
@@ -478,6 +581,19 @@ pub struct App {
     pub leader: Option<char>,
     /// Where to render the prefix hint popup (`bottom-right`, `bottom-left`, `off`).
     pub prefix_hint: crate::config::PrefixHint,
+    /// Session-level SQL DSN or alias override (`:sql` / `:connect` / `%sql :connect`).
+    pub sql_dsn: Option<String>,
+    /// Cached database schemas keyed by `(dialect, target)`.
+    pub sql_schemas: HashMap<(crate::magic::SqlDialect, String), crate::magic::DbSchema>,
+    /// In-flight schema introspection keys so we don't spawn duplicates.
+    pub sql_schema_pending: HashSet<(crate::magic::SqlDialect, String)>,
+    /// Optional stdio SQL LSP client (`sqls` / `sql-language-server`).
+    pub(super) sql_lsp: Option<crate::lsp::SqlLsp>,
+    pub(super) sql_lsp_checked: bool,
+    /// NvDash startup pane state.
+    pub dashboard: crate::ui::DashboardState,
+    /// NvimTree project explorer sidebar.
+    pub tree: crate::ui::ProjectTree,
 }
 
 /// Jump list depth (vim's is 100).
@@ -490,7 +606,16 @@ impl App {
         events_tx: mpsc::UnboundedSender<Event>,
     ) -> Result<Self> {
         let is_new = !path.exists();
+        let tree_root = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        let show_dash = path.as_os_str().is_empty();
         let notebook = if is_new { Notebook::new_empty() } else { Notebook::open(&path)? };
+        if !is_new && !show_dash {
+            persist::record_recent_notebook(&path);
+        }
         // looked up once, here, not on every cell entry
         let use_nvim = crate::config::get().editor.wants_nvim(std::env::var_os("PATH").as_deref());
         let kernel_name = kernel_override
@@ -525,6 +650,7 @@ impl App {
                 follow: false,
                 pending_clear: HashSet::new(),
                 half_done: HashSet::new(),
+                native_interrupt: HashMap::new(),
             },
             view: View::default(),
             notebook,
@@ -572,6 +698,17 @@ impl App {
             status_bar: crate::config::get().ui.status_bar,
             fullscreen: false,
             fullscreen_layout: crate::config::get().ui.fullscreen_layout,
+            sql_dsn: None,
+            sql_schemas: HashMap::new(),
+            sql_schema_pending: HashSet::new(),
+            sql_lsp: None,
+            sql_lsp_checked: false,
+            dashboard: crate::ui::DashboardState {
+                active: show_dash,
+                selected: 0,
+                recent: if show_dash { persist::load_recent_notebooks() } else { Vec::new() },
+            },
+            tree: crate::ui::ProjectTree::new(tree_root),
             show_line_numbers: crate::config::get().ui.show_line_numbers,
             render_images: crate::config::get().ui.render_images,
             image_popup: crate::config::get().ui.image_popup,

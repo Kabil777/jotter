@@ -103,7 +103,7 @@ impl App {
                     scroll.is_some()
                 }
                 Overlay::OutputMenu(menu) => {
-                    const ITEMS: usize = 8;
+                    const ITEMS: usize = 10;
                     let mut action_idx = None;
                     let mut close = false;
                     match key.code {
@@ -115,13 +115,15 @@ impl App {
                         }
                         KeyCode::Enter => action_idx = Some(menu.selected),
                         KeyCode::Char('v') => action_idx = Some(0),
-                        KeyCode::Char('o') => action_idx = Some(1),
-                        KeyCode::Char('Y') => action_idx = Some(2),
-                        KeyCode::Char('c') => action_idx = Some(3),
-                        KeyCode::Char('p') => action_idx = Some(4),
-                        KeyCode::Char('z') => action_idx = Some(5),
-                        KeyCode::Char('s') => action_idx = Some(6),
-                        KeyCode::Char('i') => action_idx = Some(7),
+                        KeyCode::Char('t') => action_idx = Some(1),
+                        KeyCode::Char('w') => action_idx = Some(2),
+                        KeyCode::Char('o') => action_idx = Some(3),
+                        KeyCode::Char('Y') => action_idx = Some(4),
+                        KeyCode::Char('c') => action_idx = Some(5),
+                        KeyCode::Char('p') => action_idx = Some(6),
+                        KeyCode::Char('z') => action_idx = Some(7),
+                        KeyCode::Char('s') => action_idx = Some(8),
+                        KeyCode::Char('i') => action_idx = Some(9),
                         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('O') => {
                             close = true;
                         }
@@ -134,20 +136,22 @@ impl App {
                         self.overlay = None;
                         match idx {
                             0 => self.open_output_view(),
-                            1 => {
+                            1 => self.open_output_view_with(true),
+                            2 => self.toggle_output_wrap(),
+                            3 => {
                                 if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
                                     b.collapsed = !b.collapsed;
                                 }
                             }
-                            2 => return self.yank_output(),
-                            3 => self.clear_outputs(self.selected..self.selected + 1),
-                            4 if has_image => self.open_image_popup(),
-                            5 if has_image => self.open_zoom_image(),
-                            4 | 5 | 7 if !has_image => {
+                            4 => return self.yank_output(),
+                            5 => self.clear_outputs(self.selected..self.selected + 1),
+                            6 if has_image => self.open_image_popup(),
+                            7 if has_image => self.open_zoom_image(),
+                            6 | 7 | 9 if !has_image => {
                                 self.message = Some("no image output in this cell".into());
                             }
-                            6 => self.save_output_text(),
-                            7 => self.save_output_image_at(self.selected, 0),
+                            8 => self.save_output_text(),
+                            9 => self.save_output_image_at(self.selected, 0),
                             _ => {}
                         }
                     }
@@ -202,35 +206,104 @@ impl App {
                     return Action::None;
                 }
                 Overlay::OutputView(view) => {
+                    view.note = None;
+                    let is_csv = view
+                        .reps
+                        .get(view.rep_idx)
+                        .is_some_and(|r| r.kind == crate::ui::OutputRepKind::Csv);
                     match key.code {
                         KeyCode::Enter if view.typing => view.typing = false,
                         KeyCode::Esc if view.typing || !view.filter.is_empty() => {
                             view.typing = false;
                             view.filter.clear();
+                            view.match_idx = 0;
                         }
                         KeyCode::Backspace if view.typing => {
                             view.filter.pop();
+                            view.match_idx = 0;
                         }
                         KeyCode::Char(c) if view.typing && !ctrl => {
                             view.filter.push(c);
-                            view.top = 0;
+                            view.match_idx = 0;
+                            if is_csv {
+                                view.csv_row = 0;
+                                view.top = 0;
+                            }
                         }
                         KeyCode::Char('/') => view.typing = true,
-                        KeyCode::Char('w') => {
+                        KeyCode::Char('m') if view.reps.len() > 1 => {
+                            view.rep_idx = (view.rep_idx + 1) % view.reps.len();
+                            view.top = 0;
+                            view.x = 0;
+                            view.match_idx = 0;
+                        }
+                        KeyCode::Char('#') if !is_csv => {
+                            view.line_numbers = !view.line_numbers;
+                        }
+                        KeyCode::Char('n') if !is_csv && !view.filter.is_empty() => {
+                            view.match_idx = view.match_idx.saturating_add(1);
+                        }
+                        KeyCode::Char('N') if !is_csv && !view.filter.is_empty() => {
+                            view.match_idx = view.match_idx.saturating_sub(1);
+                        }
+                        KeyCode::Char('w') if !is_csv => {
                             view.wrap ^= true;
                             view.x = 0;
                         }
                         KeyCode::Char('h') | KeyCode::Left => {
-                            view.x = view.x.saturating_sub(LOG_HSTEP);
+                            if is_csv {
+                                view.csv_col = view.csv_col.saturating_sub(1);
+                            } else {
+                                view.x = view.x.saturating_sub(LOG_HSTEP);
+                            }
                         }
-                        KeyCode::Char('l') | KeyCode::Right => view.x += LOG_HSTEP,
+                        KeyCode::Char('l') | KeyCode::Right => {
+                            if is_csv {
+                                view.csv_col += 1;
+                            } else {
+                                view.x += LOG_HSTEP;
+                            }
+                        }
+                        KeyCode::Char('d') if is_csv => {
+                            view.csv_delim = view.csv_delim.next();
+                            view.csv_col = 0;
+                            view.csv_col_offset = 0;
+                            view.csv_sort_col = None;
+                            view.csv_sort_order = crate::ui::SortOrder::None;
+                        }
+                        KeyCode::Char('H') if is_csv => {
+                            view.csv_header = !view.csv_header;
+                            view.csv_row = 0;
+                            view.top = 0;
+                        }
+                        KeyCode::Char('s') if is_csv => {
+                            if view.csv_sort_col == Some(view.csv_col) {
+                                view.csv_sort_order = view.csv_sort_order.next();
+                                if view.csv_sort_order == crate::ui::SortOrder::None {
+                                    view.csv_sort_col = None;
+                                }
+                            } else {
+                                view.csv_sort_col = Some(view.csv_col);
+                                view.csv_sort_order = crate::ui::SortOrder::Asc;
+                            }
+                        }
+                        KeyCode::Char('y') if is_csv => {
+                            return self.yank_csv_selection(false);
+                        }
+                        KeyCode::Char('Y') if is_csv => {
+                            return self.yank_csv_selection(true);
+                        }
                         KeyCode::Char('Y') => return self.yank_output(),
                         KeyCode::Char('p') => self.open_image_popup(),
                         KeyCode::Char('z') => self.open_zoom_image(),
                         KeyCode::Esc | KeyCode::Char('q') => self.overlay = None,
                         _ => {
                             if let Some(d) = scroll {
-                                view.top = view.top.saturating_add_signed(d);
+                                if is_csv {
+                                    view.csv_row = view.csv_row.saturating_add_signed(d);
+                                } else {
+                                    view.top = view.top.saturating_add_signed(d);
+                                }
                             }
                         }
                     }
@@ -297,11 +370,14 @@ impl App {
         let k = key.code;
         match confirm {
             Confirm::Quit => match k {
-                KeyCode::Char('q') => self.discard_quit(),
-                KeyCode::Char('s') | KeyCode::Char('w') => {
+                KeyCode::Char('q' | 'd' | '!') => self.discard_quit(),
+                KeyCode::Char('s' | 'w') => {
                     if self.save_notebook(false) {
                         self.should_quit = true;
                     }
+                }
+                KeyCode::Char(':') => {
+                    self.prompt = Some(Prompt::new(PromptKind::Command, String::new()));
                 }
                 _ => self.message = Some("quit cancelled".into()),
             },
@@ -341,6 +417,34 @@ impl App {
                         "autosave kept — the next autosave (after any change) replaces it".into(),
                     )
                 }
+            },
+            Confirm::OpenUnsaved(path) => match k {
+                KeyCode::Char('s') => {
+                    if self.save_notebook(false) {
+                        self.open_path(path, true);
+                    }
+                }
+                KeyCode::Char('d') => self.open_path(path, true),
+                _ => {}
+            },
+            Confirm::DeletePath(path) => match k {
+                KeyCode::Char('y' | 'd') => {
+                    let res = if path.is_dir() {
+                        std::fs::remove_dir(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    match res {
+                        Ok(()) => {
+                            self.tree.refresh();
+                            self.message = Some(format!("deleted {}", path.display()));
+                        }
+                        Err(e) => {
+                            self.message = Some(format!("delete failed: {e}"));
+                        }
+                    }
+                }
+                _ => {}
             },
         }
     }
@@ -405,6 +509,14 @@ impl App {
                     PromptKind::Command => {
                         self.prompt = None;
                         self.ex_command(&buf);
+                    }
+                    PromptKind::TreeNew => {
+                        self.prompt = None;
+                        self.tree_create(&buf);
+                    }
+                    PromptKind::TreeRename => {
+                        self.prompt = None;
+                        self.tree_rename(&buf);
                     }
                 }
             }
@@ -592,10 +704,17 @@ impl App {
             ("images", "") => self.toggle_render_images(),
             ("imagepopup" | "popup", "") => self.toggle_image_popup(),
             ("saveimage" | "saveimg", "") => self.save_output_image_at(self.selected, 0),
-            ("q" | "q!", "") if editing => self.leave_editor(force),
-            ("q", "") => self.quit(),
-            ("q!" | "qa!", "") => self.discard_quit(),
-            ("qa", "") => {
+            ("sql" | "connect", arg) => self.set_sql_connection(arg),
+            ("dash", "") => {
+                self.dashboard.active = true;
+                self.dashboard.selected = 0;
+                self.dashboard.recent = crate::app::persist::load_recent_notebooks();
+            }
+            ("tree", "") => self.toggle_tree(),
+            ("q" | "q!" | "quit" | "quit!", "") if editing => self.leave_editor(force),
+            ("q" | "quit", "") => self.quit(),
+            ("q!" | "quit!" | "qa!" | "qall!", "") => self.discard_quit(),
+            ("qa" | "qall", "") => {
                 self.leave_editor(false);
                 self.quit();
             }
@@ -635,13 +754,11 @@ impl App {
         }
     }
 
-    /// Quit without saving. The autosave stays behind as a safety net, but
-    /// a scratchpad's goes, like vim's `:q!` dropping a no-name swap file
-    /// (else every later `jotter` would offer to restore the throwaway).
-    fn discard_quit(&mut self) {
-        if self.is_scratch() {
-            let _ = std::fs::remove_file(self.autosave_path());
-        }
+    /// Quit without saving. Removes the autosave sidecar so the next open
+    /// does not offer to recover changes the user explicitly discarded
+    /// (unlike crashes/signals, which preserve the recovery sidecar).
+    pub(super) fn discard_quit(&mut self) {
+        let _ = std::fs::remove_file(self.autosave_path());
         self.should_quit = true;
     }
 
@@ -667,6 +784,12 @@ impl App {
     }
 
     fn on_key_notebook(&mut self, key: KeyEvent) -> Action {
+        if self.tree.open && self.tree.focused {
+            return self.on_key_tree(key);
+        }
+        if self.dashboard.active {
+            return self.on_key_dashboard(key);
+        }
         if self.visual.is_some()
             && self.pending.is_none()
             && self.count.is_none()
@@ -769,7 +892,7 @@ impl App {
                 self.run_cell(self.selected);
                 self.selected = (self.selected + 1).min(last);
             }
-            (Some(Prefix::Leader), KeyCode::Char('e')) => self.open_editor(false),
+            (Some(Prefix::Leader), KeyCode::Char('e')) => self.toggle_tree(),
             (Some(Prefix::Leader), KeyCode::Char('/')) => {
                 self.prompt = Some(Prompt::new(PromptKind::Search, String::new()))
             }
@@ -930,7 +1053,18 @@ impl App {
                 self.mark_jump();
                 self.selected = count.map_or(0, |c| c.saturating_sub(1).min(last)) // 5gg like 5G
             }
+            (Some(Prefix::Char('g')), KeyCode::Char('[')) => {
+                if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+                    b.scroll_output(isize::MIN / 2);
+                }
+            }
+            (Some(Prefix::Char('g')), KeyCode::Char(']')) => {
+                if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+                    b.scroll_output(isize::MAX / 2);
+                }
+            }
             (Some(Prefix::Char('g')), KeyCode::Char('l')) => self.toggle_line_numbers(),
+            (Some(Prefix::Char('g')), KeyCode::Char('w')) => self.toggle_output_wrap(),
             (Some(Prefix::Char('g')), KeyCode::Char('i')) => self.toggle_render_images(),
             (Some(Prefix::Char('g')), KeyCode::Char('p')) => self.toggle_image_popup(),
             (Some(_), _) => {}
@@ -1004,6 +1138,14 @@ impl App {
                 KeyCode::Char('/') => {
                     self.prompt = Some(Prompt::new(PromptKind::Search, String::new()))
                 }
+                KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.toggle_tree();
+                }
+                KeyCode::Char('h')
+                    if key.modifiers.contains(KeyModifiers::CONTROL) && self.tree.open =>
+                {
+                    self.tree.focused = true;
+                }
                 KeyCode::Char('n') => self.find(1),
                 KeyCode::Char('N') => self.find(-1),
                 KeyCode::Char('u') => self.undo(),
@@ -1019,13 +1161,29 @@ impl App {
                     }
                 }
                 KeyCode::Char('[') => {
+                    let n = count.unwrap_or(1) as isize;
                     if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
-                        b.scroll_output(-1);
+                        b.scroll_output(-n);
                     }
                 }
                 KeyCode::Char(']') => {
+                    let n = count.unwrap_or(1) as isize;
                     if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
-                        b.scroll_output(1);
+                        b.scroll_output(n);
+                    }
+                }
+                KeyCode::Char('{') => {
+                    if crate::ui::output_wrap() {
+                        self.message = Some("output wrap is on — press gw to unwrap".into());
+                    } else if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+                        b.scroll_output_x(-8);
+                    }
+                }
+                KeyCode::Char('}') => {
+                    if crate::ui::output_wrap() {
+                        self.message = Some("output wrap is on — press gw to unwrap".into());
+                    } else if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+                        b.scroll_output_x(8);
                     }
                 }
                 // run all / all above / selected + below
@@ -1068,8 +1226,13 @@ impl App {
                 KeyCode::Char('\'') => self.pending = Some(Prefix::Char('\'')),
                 KeyCode::Char('`') => self.pending = Some(Prefix::Char('`')),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    for (_, tx) in self.exec.native_interrupt.drain() {
+                        let _ = tx.send(());
+                    }
                     if let Some(k) = &self.exec.kernel {
                         k.interrupt();
+                        self.message = Some("interrupt sent".into());
+                    } else if !self.exec.running.is_empty() {
                         self.message = Some("interrupt sent".into());
                     }
                 }
@@ -1179,8 +1342,13 @@ impl App {
     }
 
     fn interrupt_kernel(&mut self) {
+        for (_, tx) in self.exec.native_interrupt.drain() {
+            let _ = tx.send(());
+        }
         if let Some(k) = &self.exec.kernel {
             k.interrupt();
+            self.message = Some("interrupt sent".into());
+        } else if !self.exec.running.is_empty() {
             self.message = Some("interrupt sent".into());
         }
     }
@@ -1217,6 +1385,16 @@ impl App {
         } else {
             "line numbers off".into()
         });
+    }
+
+    pub(super) fn toggle_output_wrap(&mut self) {
+        let on = crate::ui::set_output_wrap(Some(!crate::ui::output_wrap()));
+        if on {
+            for b in &mut self.rendered.blocks {
+                b.out_x = 0;
+            }
+        }
+        self.message = Some(if on { "output wrap on".into() } else { "output wrap off (use { } to pan)".into() });
     }
 
     fn toggle_render_images(&mut self) {
@@ -1283,6 +1461,284 @@ impl App {
             Some(Overlay::ImagePopup(ImagePopup { cell: self.selected, images, selected: 0 }));
     }
 
+    fn on_key_dashboard(&mut self, key: KeyEvent) -> Action {
+        let total = self.dashboard.total_items();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down if total > 0 => {
+                self.dashboard.selected = (self.dashboard.selected + 1) % total;
+            }
+            KeyCode::Char('k') | KeyCode::Up if total > 0 => {
+                self.dashboard.selected = (self.dashboard.selected + total - 1) % total;
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.toggle_tree();
+            }
+            KeyCode::Char('n') | KeyCode::Esc => {
+                self.dashboard.active = false;
+            }
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help(Help::default())),
+            KeyCode::Char('q') => self.quit(),
+            KeyCode::Char('e') if !ctrl => {
+                self.toggle_tree();
+            }
+            KeyCode::Char(':') => {
+                self.prompt = Some(Prompt::new(PromptKind::Command, String::new()));
+            }
+            KeyCode::Char(c @ '1'..='9') if !ctrl => {
+                let idx = (c as usize) - ('1' as usize);
+                if let Some(p) = self.dashboard.recent.get(idx).cloned() {
+                    self.open_path(p, false);
+                }
+            }
+            KeyCode::Enter => {
+                let sel = self.dashboard.selected;
+                let n_actions = crate::ui::DASH_ACTIONS.len();
+                if sel == 0 {
+                    self.dashboard.active = false;
+                } else if sel == 1 {
+                    self.toggle_tree();
+                } else if sel == 2 {
+                    self.overlay = Some(Overlay::Help(Help::default()));
+                } else if sel == 3 {
+                    self.quit();
+                } else if let Some(p) = self.dashboard.recent.get(sel - n_actions).cloned() {
+                    self.open_path(p, false);
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub(super) fn toggle_tree(&mut self) {
+        self.tree.open = !self.tree.open;
+        self.tree.focused = self.tree.open;
+        if self.tree.open {
+            self.tree.refresh();
+        }
+    }
+
+    fn on_key_tree(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.tree.typing_filter {
+            match key.code {
+                KeyCode::Esc => {
+                    self.tree.typing_filter = false;
+                    self.tree.filter.clear();
+                    self.tree.refresh();
+                }
+                KeyCode::Enter => {
+                    self.tree.typing_filter = false;
+                }
+                KeyCode::Backspace => {
+                    self.tree.filter.pop();
+                    self.tree.refresh();
+                }
+                KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                    self.tree.filter.push(c);
+                    self.tree.refresh();
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
+        match key.code {
+            KeyCode::Char('n') if ctrl => self.toggle_tree(),
+            KeyCode::Char('l') if ctrl => self.tree.focused = false,
+            KeyCode::Tab => self.tree.focused = false,
+            KeyCode::Esc => {
+                if !self.tree.filter.is_empty() {
+                    self.tree.filter.clear();
+                    self.tree.refresh();
+                } else {
+                    self.tree.focused = false;
+                }
+            }
+            KeyCode::Char('q') => {
+                self.tree.open = false;
+                self.tree.focused = false;
+            }
+            KeyCode::Char('j') | KeyCode::Down if !self.tree.entries.is_empty() => {
+                self.tree.selected = (self.tree.selected + 1).min(self.tree.entries.len() - 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.tree.selected = self.tree.selected.saturating_sub(1);
+            }
+            KeyCode::Char('g') | KeyCode::Home => self.tree.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => {
+                self.tree.selected = self.tree.entries.len().saturating_sub(1);
+            }
+            KeyCode::Enter => self.activate_tree_selected(),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Char(' ') => {
+                if self.tree.selected_node().is_some_and(|n| n.is_dir) {
+                    self.tree.toggle_dir(self.tree.selected);
+                } else if key.code != KeyCode::Char(' ') {
+                    self.activate_tree_selected();
+                }
+            }
+            KeyCode::Char('h') | KeyCode::Left => self.tree.collapse_or_parent(),
+            KeyCode::Char('H') => {
+                self.tree.show_hidden = !self.tree.show_hidden;
+                self.tree.refresh();
+            }
+            KeyCode::Char('I') => {
+                self.tree.respect_gitignore = !self.tree.respect_gitignore;
+                self.tree.refresh();
+            }
+            KeyCode::Char('R') => {
+                self.tree.refresh();
+                self.message = Some("tree refreshed".into());
+            }
+            KeyCode::Char('/') => {
+                self.tree.typing_filter = true;
+            }
+            KeyCode::Char('a') => {
+                self.prompt = Some(Prompt::new(PromptKind::TreeNew, String::new()));
+            }
+            KeyCode::Char('r') => {
+                if let Some(name) = self.tree.selected_node().map(|n| n.name.clone()) {
+                    self.prompt = Some(Prompt::new(PromptKind::TreeRename, name));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(path) = self.tree.selected_node().map(|n| n.path.clone()) {
+                    self.confirm = Some(Confirm::DeletePath(path));
+                }
+            }
+            KeyCode::Char('y') => {
+                if let Some(path) = self.tree.selected_node().map(|n| n.path.display().to_string())
+                {
+                    self.message = Some(format!("copied {path}"));
+                    return Action::Copy(path);
+                }
+            }
+            KeyCode::Char(':') => {
+                self.prompt = Some(Prompt::new(PromptKind::Command, String::new()));
+            }
+            KeyCode::Char('?') => {
+                self.overlay = Some(Overlay::Help(Help::default()));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub(super) fn activate_tree_selected(&mut self) {
+        let Some(node) = self.tree.selected_node().cloned() else { return };
+        if node.is_dir {
+            self.tree.toggle_dir(self.tree.selected);
+            return;
+        }
+        let ext = node.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if matches!(ext, "ipynb" | "py") {
+            self.open_path(node.path, false);
+            return;
+        }
+        const MAX_PREVIEW: usize = 256 * 1024;
+        match std::fs::read(&node.path) {
+            Ok(bytes) if bytes.len() > MAX_PREVIEW => {
+                self.message = Some(format!("{} is too large to preview", node.name));
+            }
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => {
+                    self.overlay =
+                        Some(Overlay::Pager(Pager { title: node.name, text, top: 0 }));
+                }
+                Err(_) => self.message = Some(format!("{} is not UTF-8 text", node.name)),
+            },
+            Err(e) => self.message = Some(format!("open failed: {e}")),
+        }
+    }
+
+    pub(super) fn tree_create(&mut self, raw: &str) {
+        let rel = raw.trim();
+        if rel.is_empty() {
+            return;
+        }
+        let base = match self.tree.selected_node() {
+            Some(n) if n.is_dir => n.path.clone(),
+            Some(n) => n.path.parent().map(PathBuf::from).unwrap_or_else(|| self.tree.root.clone()),
+            None => self.tree.root.clone(),
+        };
+        let is_dir = rel.ends_with('/') || rel.ends_with(std::path::MAIN_SEPARATOR);
+        let clean = rel.trim_end_matches(['/', '\\']);
+        let target = base.join(clean);
+        let res = if is_dir {
+            std::fs::create_dir_all(&target)
+        } else {
+            if let Some(p) = target.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            std::fs::File::create(&target).map(|_| ())
+        };
+        match res {
+            Ok(()) => {
+                self.tree.expanded.insert(base);
+                self.tree.refresh();
+                if let Some(idx) = self.tree.entries.iter().position(|e| e.path == target) {
+                    self.tree.selected = idx;
+                }
+                self.message = Some(format!("created {clean}"));
+            }
+            Err(e) => self.message = Some(format!("create failed: {e}")),
+        }
+    }
+
+    pub(super) fn tree_rename(&mut self, raw: &str) {
+        let new_name = raw.trim();
+        if new_name.is_empty() {
+            return;
+        }
+        let Some(node) = self.tree.selected_node().cloned() else { return };
+        let Some(parent) = node.path.parent() else { return };
+        let target = parent.join(new_name);
+        match std::fs::rename(&node.path, &target) {
+            Ok(()) => {
+                self.tree.refresh();
+                if let Some(idx) = self.tree.entries.iter().position(|e| e.path == target) {
+                    self.tree.selected = idx;
+                }
+                self.message = Some(format!("renamed to {new_name}"));
+            }
+            Err(e) => self.message = Some(format!("rename failed: {e}")),
+        }
+    }
+
+    pub(super) fn set_sql_connection(&mut self, arg: &str) {
+        let arg = arg.trim();
+        if arg.is_empty() {
+            let active = self
+                .sql_dsn
+                .as_deref()
+                .or(crate::config::get().sql.default_dsn.as_deref())
+                .unwrap_or("sqlite:///:memory:");
+            let (dialect, _) = crate::magic::detect_dialect(
+                &crate::magic::expand_env_vars(
+                    crate::config::get().sql.connections.get(active).map(String::as_str).unwrap_or(active),
+                ),
+            );
+            self.message = Some(format!("sql: {active} ({})", dialect.label()));
+            return;
+        }
+        if matches!(arg, "reset" | "disconnect" | "off") {
+            self.sql_dsn = None;
+            self.message = Some("sql connection reset to default".into());
+            return;
+        }
+        self.sql_dsn = Some(arg.to_string());
+        let resolved = crate::config::get()
+            .sql
+            .connections
+            .get(arg)
+            .map(String::as_str)
+            .unwrap_or(arg);
+        let (dialect, target) =
+            crate::magic::detect_dialect(&crate::magic::expand_env_vars(resolved));
+        self.ensure_sql_schema(dialect, &target);
+        self.message = Some(format!("sql connected: {arg} ({})", dialect.label()));
+    }
+
     pub(super) fn open_output_menu(&mut self) {
         let Some(cell) = self.notebook.cells.get(self.selected) else { return };
         let block = self.rendered.blocks.get(self.selected);
@@ -1297,13 +1753,89 @@ impl App {
     }
 
     pub(super) fn open_output_view(&mut self) {
+        self.open_output_view_with(false);
+    }
+
+    pub(super) fn open_output_view_with(&mut self, prefer_csv: bool) {
+        let mut reps = self
+            .notebook
+            .cells
+            .get(self.selected)
+            .map(crate::ui::collect_output_reps)
+            .unwrap_or_default();
+        if prefer_csv && !reps.iter().any(|r| r.kind == crate::ui::OutputRepKind::Csv) {
+            if let Some(raw) = reps
+                .iter()
+                .find(|r| r.kind == crate::ui::OutputRepKind::Plain)
+                .map(|r| r.raw.clone())
+            {
+                reps.push(crate::ui::OutputRep {
+                    label: "csv",
+                    kind: crate::ui::OutputRepKind::Csv,
+                    raw,
+                });
+            }
+        }
+        let rep_idx = reps.iter().position(|r| r.kind == crate::ui::OutputRepKind::Csv).unwrap_or(0);
         self.overlay = Some(Overlay::OutputView(OutputView {
             top: 0,
             x: 0,
             wrap: crate::config::get().ui.output_wrap,
             filter: String::new(),
             typing: false,
+            match_idx: 0,
+            line_numbers: false,
+            reps,
+            rep_idx,
+            csv_delim: crate::ui::CsvDelimiter::Auto,
+            csv_header: true,
+            csv_col: 0,
+            csv_col_offset: 0,
+            csv_row: 0,
+            csv_sort_col: None,
+            csv_sort_order: crate::ui::SortOrder::None,
+            note: None,
         }));
+    }
+
+    fn yank_csv_selection(&mut self, whole_row: bool) -> Action {
+        let Some(Overlay::OutputView(view)) = &mut self.overlay else {
+            return Action::None;
+        };
+        let raw = view.reps.get(view.rep_idx).map(|r| r.raw.as_str()).unwrap_or("");
+        let Some(mut table) = crate::ui::parse_csv(raw, view.csv_delim, view.csv_header) else {
+            return Action::None;
+        };
+        if !view.filter.is_empty() {
+            let needle = view.filter.to_lowercase();
+            table.rows.retain(|r| r.iter().any(|c| c.to_lowercase().contains(&needle)));
+        }
+        if let Some(sc) = view.csv_sort_col
+            && sc < table.ncols()
+        {
+            match view.csv_sort_order {
+                crate::ui::SortOrder::Asc => {
+                    table.rows.sort_by(|a, b| crate::ui::compare_cells(&a[sc], &b[sc]));
+                }
+                crate::ui::SortOrder::Desc => {
+                    table.rows.sort_by(|a, b| crate::ui::compare_cells(&b[sc], &a[sc]));
+                }
+                crate::ui::SortOrder::None => {}
+            }
+        }
+        let Some(row) = table.rows.get(view.csv_row.min(table.rows.len().saturating_sub(1))) else {
+            view.note = Some("no row to copy".into());
+            return Action::None;
+        };
+        let copied = if whole_row {
+            row.join(&table.delimiter.to_string())
+        } else {
+            row.get(view.csv_col.min(table.ncols().saturating_sub(1)))
+                .cloned()
+                .unwrap_or_default()
+        };
+        view.note = Some(if whole_row { "copied row".into() } else { "copied cell".into() });
+        Action::Copy(copied)
     }
 
     fn save_output_text(&mut self) {

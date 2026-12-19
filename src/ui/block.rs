@@ -215,6 +215,8 @@ pub struct CellBlock {
     /// First output row shown when the output is clipped to the viewport
     /// budget. usize::MAX = follow the tail (streaming output stays live).
     pub out_scroll: usize,
+    /// Horizontal scroll offset (display columns) for unwrapped inline output.
+    pub out_x: usize,
     pub collapsed: bool,
     /// Output images shown at their pixel size, unfitted (`Z`).
     pub full_images: bool,
@@ -222,6 +224,8 @@ pub struct CellBlock {
     pub elapsed: Option<std::time::Duration>,
     /// `lines` wrapped to the body width: what is actually displayed.
     pub(super) wrap: Wrapped,
+    /// Whether `wrap` was built with output wrapping enabled.
+    pub(super) wrap_out: bool,
     /// Content (lines, images, wrap) is present; else only `rows` is.
     pub(super) rendered: bool,
     /// Displayed (source rows, output rows, output image rows).
@@ -245,10 +249,12 @@ impl CellBlock {
             images: Vec::new(),
             src_map: Vec::new(),
             out_scroll: usize::MAX,
+            out_x: 0,
             collapsed: false,
             full_images: false,
             elapsed: None,
             wrap: Wrapped::default(),
+            wrap_out: true,
             rendered: false,
             rows: (0, 0, 0),
             laid_for: None,
@@ -280,9 +286,17 @@ impl CellBlock {
         if !self.rendered {
             return;
         }
-        if self.wrap.width != width || self.wrap.first_row.len() != self.lines.len() + 1 {
+        let want_out_wrap = super::output_wrap();
+        if self.wrap.width != width
+            || self.wrap_out != want_out_wrap
+            || self.wrap.first_row.len() != self.lines.len() + 1
+        {
             let src_w = if width == 0 { 0 } else { width.saturating_sub(src_chrome).max(1) };
-            let out_w = if width == 0 { 0 } else { width.saturating_sub(out_chrome).max(1) };
+            let out_w = if width == 0 || !want_out_wrap {
+                0
+            } else {
+                width.saturating_sub(out_chrome).max(1)
+            };
             let (src, out) = self.lines.split_at(self.src_lines);
             let mut w = wrap_lines(src, src_w);
             let o = wrap_lines(out, out_w);
@@ -295,6 +309,10 @@ impl CellBlock {
             );
             w.width = width;
             self.wrap = w;
+            self.wrap_out = want_out_wrap;
+            if want_out_wrap {
+                self.out_x = 0;
+            }
         }
         let src = self.wrap.first_row[self.src_lines];
         let image_rows =
@@ -359,6 +377,16 @@ impl CellBlock {
         let cur = self.win_start();
         let new = cur.saturating_add_signed(delta).min(max);
         self.out_scroll = if new == max { usize::MAX } else { new };
+    }
+
+    /// Scroll the output viewport horizontally (unwrapped inline output).
+    pub fn scroll_output_x(&mut self, delta: isize) {
+        let max_w = self
+            .wrap
+            .rows
+            .get(self.src_rows()..)
+            .map_or(0, |r| r.iter().map(Line::width).max().unwrap_or(0));
+        self.out_x = self.out_x.saturating_add_signed(delta).min(max_w.saturating_sub(4));
     }
 
     /// Whether the output viewport can scroll (wheel-over-output routing).

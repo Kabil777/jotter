@@ -631,7 +631,19 @@ impl Rendered {
     /// Highlighting token for a cell's source.
     pub(super) fn cell_lang(&self, cell: &Cell) -> &str {
         match cell.cell_type.as_str() {
-            "code" => self.code_lang(),
+            "code" => {
+                if let Some(cm) = crate::magic::parse_cell_magic(&cell.source) {
+                    return cm.kind.lang();
+                }
+                if let Some(lm) = crate::magic::parse_line_magic(&cell.source) {
+                    return match lm {
+                        crate::magic::LineMagic::Bash(_) => "bash",
+                        crate::magic::LineMagic::Sh(_) => "sh",
+                        crate::magic::LineMagic::Sql { .. } => "sql",
+                    };
+                }
+                self.code_lang()
+            }
             "markdown" => "md",
             _ => "txt",
         }
@@ -833,11 +845,23 @@ impl Rendered {
         };
         let src_lines = lines.len();
         let mut captured_images: Vec<usize> = Vec::new();
+        let multi_out = cell.outputs.as_ref().is_some_and(|o| o.len() > 1);
+        let mut prev_had_lines = false;
         for output in cell.outputs.iter().flatten() {
             if self.image_popup && output_image_mime(output).is_some() {
                 captured_images.push(captured_images.len() + 1);
                 continue;
             }
+            if multi_out && prev_had_lines {
+                let badge = output_badge(output);
+                let sep = format!("── [{badge}] ──");
+                lines.push(if est {
+                    Line::raw(sep)
+                } else {
+                    Line::styled(sep, Style::new().fg(Color::DarkGray))
+                });
+            }
+            let before = lines.len();
             let data = output.get("data");
             // A kernel that offers text/html means latex and markdown as
             // stand-ins for it (IRkernel sends all of them for `1:3`, the
@@ -860,6 +884,15 @@ impl Rendered {
                 self.push_image(img, &mut lines, &mut images);
             } else if let Some(img) = typeset.then(|| self.try_latex(output, est)).flatten() {
                 self.push_image(img, &mut lines, &mut images);
+            } else if let Some(csv_val) = data.and_then(|d| d.get("text/csv")) {
+                lines.extend(super::csv::render_inline_table(&join_multiline(csv_val), est));
+            } else if let Some(json_val) = data.and_then(|d| d.get("application/json")) {
+                let pretty = pretty_json_value(json_val);
+                if est {
+                    lines.extend(Self::plain(&pretty));
+                } else {
+                    lines.extend(self.highlight(&pretty, "json"));
+                }
             } else if let Some(md) = data.and_then(|d| d.get("text/markdown")).filter(|_| typeset) {
                 let (md_lines, md_images, _) = self.render_markdown(&join_multiline(md), None, est);
                 let base = lines.len();
@@ -871,6 +904,9 @@ impl Rendered {
                 lines.extend(output_lines_est(output));
             } else {
                 lines.extend(output_lines(output));
+            }
+            if lines.len() > before {
+                prev_had_lines = true;
             }
         }
         if !captured_images.is_empty() {
@@ -1437,6 +1473,153 @@ fn output_text_bounded(output: &Value) -> Option<(String, Style)> {
 
 /// Fast layout-pass output lines: avoids ANSI parsing when there are no
 /// escapes, producing identical line widths for wrapping.
+pub fn output_badge(output: &Value) -> &'static str {
+    match output["output_type"].as_str() {
+        Some("stream") => {
+            if output["name"] == "stderr" { "stderr" } else { "stdout" }
+        }
+        Some("error") => "error",
+        Some("execute_result") | Some("display_data") => {
+            if output_image_mime(output).is_some() {
+                "image"
+            } else if let Some(d) = output.get("data") {
+                if d.get("text/csv").is_some() {
+                    "csv"
+                } else if d.get("application/json").is_some() {
+                    "json"
+                } else if d.get("text/markdown").is_some() {
+                    "markdown"
+                } else if d.get("text/html").is_some() {
+                    "html"
+                } else {
+                    "text"
+                }
+            } else {
+                "output"
+            }
+        }
+        _ => "output",
+    }
+}
+
+pub fn pretty_json_value(v: &Value) -> String {
+    if let Some(s) = v.as_str()
+        && let Ok(parsed) = serde_json::from_str::<Value>(s)
+    {
+        return serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| s.to_string());
+    }
+    serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputRepKind {
+    Rendered,
+    Csv,
+    Json,
+    Markdown,
+    Plain,
+    Html,
+}
+
+#[derive(Clone, Debug)]
+pub struct OutputRep {
+    pub label: &'static str,
+    pub kind: OutputRepKind,
+    pub raw: String,
+}
+
+/// Collect available representations for `cell`'s outputs so `OutputView` can switch with `m`.
+pub fn collect_output_reps(cell: &Cell) -> Vec<OutputRep> {
+    let mut reps = vec![OutputRep {
+        label: "rendered",
+        kind: OutputRepKind::Rendered,
+        raw: String::new(),
+    }];
+    let mut csv_parts = Vec::new();
+    let mut json_parts = Vec::new();
+    let mut md_parts = Vec::new();
+    let mut plain_parts = Vec::new();
+    let mut html_parts = Vec::new();
+
+    for output in cell.outputs.iter().flatten() {
+        match output["output_type"].as_str() {
+            Some("stream") => {
+                let t = join_multiline(&output["text"]);
+                if !t.is_empty() {
+                    plain_parts.push(t);
+                }
+            }
+            Some("error") => {
+                if let Some(tb) = output["traceback"].as_array() {
+                    let t = tb.iter().filter_map(|l| l.as_str()).collect::<Vec<_>>().join("\n");
+                    if !t.is_empty() {
+                        plain_parts.push(t);
+                    }
+                }
+            }
+            Some("execute_result") | Some("display_data") => {
+                if let Some(d) = output.get("data") {
+                    if let Some(v) = d.get("text/csv") {
+                        csv_parts.push(join_multiline(v));
+                    }
+                    if let Some(v) = d.get("application/json") {
+                        json_parts.push(pretty_json_value(v));
+                    }
+                    if let Some(v) = d.get("text/markdown") {
+                        md_parts.push(join_multiline(v));
+                    }
+                    if let Some(v) = d.get("text/plain") {
+                        let t = join_multiline(v);
+                        if !t.is_empty() {
+                            if json_parts.is_empty()
+                                && (t.trim_start().starts_with('{') || t.trim_start().starts_with('['))
+                                && let Ok(parsed) = serde_json::from_str::<Value>(&t)
+                                && let Ok(pretty) = serde_json::to_string_pretty(&parsed)
+                            {
+                                json_parts.push(pretty);
+                            }
+                            plain_parts.push(t);
+                        }
+                    }
+                    if let Some(v) = d.get("text/html") {
+                        html_parts.push(join_multiline(v));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !csv_parts.is_empty() {
+        reps.push(OutputRep { label: "csv", kind: OutputRepKind::Csv, raw: csv_parts.join("\n") });
+    }
+    if !json_parts.is_empty() {
+        reps.push(OutputRep { label: "json", kind: OutputRepKind::Json, raw: json_parts.join("\n") });
+    }
+    if !md_parts.is_empty() {
+        reps.push(OutputRep {
+            label: "markdown",
+            kind: OutputRepKind::Markdown,
+            raw: md_parts.join("\n\n"),
+        });
+    }
+    if !plain_parts.is_empty() {
+        reps.push(OutputRep {
+            label: "text/plain",
+            kind: OutputRepKind::Plain,
+            raw: plain_parts.join("\n"),
+        });
+    }
+    if !html_parts.is_empty() {
+        reps.push(OutputRep {
+            label: "text/html",
+            kind: OutputRepKind::Html,
+            raw: html_parts.join("\n"),
+        });
+    }
+    reps
+}
+
 pub(super) fn output_lines_est(output: &Value) -> Vec<Line<'static>> {
     let Some((text, style)) = output_text_bounded(output) else {
         return vec![];

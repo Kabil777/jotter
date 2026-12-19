@@ -36,6 +36,16 @@ pub enum Event {
     ExecutionCount { parent: String, count: i64 },
     /// update_display_data: replace every output carrying this display_id.
     UpdateDisplay { display_id: String, output: Value },
+    /// Background SQL schema introspection finished.
+    SqlSchema {
+        dialect: crate::magic::SqlDialect,
+        target: String,
+        schema: crate::magic::DbSchema,
+    },
+    /// SQL LSP completion items arrived.
+    SqlLspCompletions { uri: String, items: Vec<(String, String)> },
+    /// SQL LSP published diagnostics for a cell URI.
+    SqlLspDiagnostics { uri: String, items: Vec<crate::app::Diagnostic> },
     /// complete_reply: `matches` replace the code from char `start` to the
     /// request's cursor;
     /// `types` maps a match to its (kind, signature) where IPython said
