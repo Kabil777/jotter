@@ -697,10 +697,11 @@ impl App {
             Event::SqlLspDiagnostics { uri, items } => {
                 let cell_id = self.active_cell_id(self.selected);
                 let active_uri = format!("jotter://cell/{cell_id}.sql");
-                if uri == active_uri && !items.is_empty() {
-                    if let Some(src) = self.active_cell_source_string() {
-                        self.diag.lint = Some((cell_id, src, items));
-                    }
+                if uri == active_uri
+                    && !items.is_empty()
+                    && let Some(src) = self.active_cell_source_string()
+                {
+                    self.diag.lint = Some((cell_id, src, items));
                 }
             }
             Event::Output { parent, output } => {

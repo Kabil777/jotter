@@ -1,7 +1,7 @@
 //! Markdown cells: headings, fences, math, tables, links, images.
 
 use ratatui::{
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
 };
 use serde_json::Value;
@@ -44,13 +44,32 @@ impl Rendered {
                 if t.starts_with("```") {
                     let lang = if lang.is_empty() { self.lang.as_str() } else { lang.as_str() };
                     let body = if est { Self::plain(buf) } else { self.highlight(buf, lang) };
-                    let bar = Style::new().fg(Color::DarkGray);
-                    let mut rendered = Vec::with_capacity(body.len());
+                    let bar = Style::new().fg(self.ui_theme.border);
+                    let lbl_st = Style::new().fg(self.ui_theme.accent).add_modifier(Modifier::BOLD);
+                    let max_w =
+                        body.iter().map(Line::width).max().unwrap_or(0).max(lang.len() + 4);
+                    let top_fill = max_w.saturating_sub(lang.len() + 1);
+                    let mut rendered = Vec::with_capacity(body.len() + 2);
+                    rendered.push(Line::from(vec![
+                        Span::styled("╭─ ", bar),
+                        Span::styled(lang.to_string(), lbl_st),
+                        Span::styled(format!(" {}╮", "─".repeat(top_fill)), bar),
+                    ]));
+                    let body_len = body.len();
                     for mut row in body {
+                        let pad = max_w.saturating_sub(row.width());
                         row.spans.insert(0, Span::styled("│ ", bar));
+                        row.spans.push(Span::styled(format!("{} │", " ".repeat(pad)), bar));
                         rendered.push(row);
                     }
-                    src_map.extend(i - rendered.len()..i); // fence body maps 1:1
+                    rendered.push(Line::styled(
+                        format!("╰{}╯", "─".repeat(max_w + 2)),
+                        bar,
+                    ));
+                    let open_src = i.saturating_sub(body_len + 1);
+                    src_map.push(open_src);
+                    src_map.extend(i - body_len..i); // fence body maps 1:1
+                    src_map.push(i);
                     lines.extend(rendered);
                     fence = None;
                 } else {
@@ -78,7 +97,7 @@ impl Rendered {
             }
             if !table.is_empty() {
                 src_map.extend(i - table.len()..i); // one rendered row per source row
-                lines.extend(render_table(&table));
+                lines.extend(render_table(&table, &self.ui_theme));
                 table.clear();
             }
             if let Some((alt, src)) = parse_md_image(t).or_else(|| parse_html_img(t)) {
@@ -109,14 +128,14 @@ impl Rendered {
             if t == "---" || t == "***" || t == "___" {
                 lines.push(Line::styled(
                     "────────────────────────────────",
-                    Style::new().fg(Color::DarkGray),
+                    Style::new().fg(self.ui_theme.border),
                 ));
                 src_map.push(i);
                 continue;
             }
             if let Some(quote) = t.strip_prefix("> ").or_else(|| (t == ">").then_some("")) {
                 let mut line = self.md_line(quote, lines.len(), &mut images, est);
-                line.spans.insert(0, Span::styled("▎ ", Style::new().fg(Color::DarkGray)));
+                line.spans.insert(0, Span::styled("▎ ", Style::new().fg(self.ui_theme.border)));
                 lines.push(line.style(Style::new().add_modifier(Modifier::ITALIC)));
                 src_map.push(i);
                 continue;
@@ -125,9 +144,9 @@ impl Rendered {
                 let level = t.chars().take_while(|c| *c == '#').count();
                 let text = t.trim_start_matches('#').trim_start();
                 let color = match level {
-                    1 => Color::Cyan,
-                    2 => Color::Blue,
-                    _ => Color::Magenta,
+                    1 => self.ui_theme.accent,
+                    2 => self.ui_theme.code,
+                    _ => self.ui_theme.markdown,
                 };
                 let style = Style::new().fg(color).add_modifier(Modifier::BOLD);
                 // inline spans ($math$, `code`, links) work in headings too;
@@ -150,7 +169,7 @@ impl Rendered {
         }
         if !table.is_empty() {
             src_map.extend(total - table.len()..total);
-            lines.extend(render_table(&table));
+            lines.extend(render_table(&table, &self.ui_theme));
         }
         // unterminated fence/math: show what we buffered, raw
         for buf in [fence.map(|f| f.1), math].into_iter().flatten() {
@@ -256,10 +275,11 @@ impl Rendered {
         images: &mut Vec<InlineImage>,
         est: bool,
     ) -> Line<'static> {
-        let code_style = Style::new().fg(Color::Yellow);
-        let math_style = Style::new().fg(Color::Magenta).add_modifier(Modifier::ITALIC);
-        let link_style = Style::new().fg(Color::Blue).add_modifier(Modifier::UNDERLINED);
-        let url_style = Style::new().fg(Color::DarkGray);
+        let code_style = Style::new().fg(self.ui_theme.raw);
+        let math_style =
+            Style::new().fg(self.ui_theme.border_visual).add_modifier(Modifier::ITALIC);
+        let link_style = Style::new().fg(self.ui_theme.accent).add_modifier(Modifier::UNDERLINED);
+        let url_style = Style::new().fg(self.ui_theme.muted);
         let mut spans: Vec<Span<'static>> = Vec::new();
         let mut col = 0usize; // display column (unicode width)
         let mut text = String::new();
@@ -419,7 +439,7 @@ impl Rendered {
                         // mid-text image: show the alt text (block images render per-line)
                         Ok((label, url)) => push_styled(
                             format!("[image: {}]", if label.is_empty() { url } else { label }),
-                            Style::new().fg(Color::Magenta),
+                            Style::new().fg(self.ui_theme.border_visual),
                             &mut text,
                             &mut spans,
                             &mut col,
@@ -541,7 +561,7 @@ fn inline_md_images(line: &str) -> Vec<String> {
 }
 
 /// Pipe table -> aligned rows; separator rows become rules, header goes bold.
-fn render_table(rows: &[String]) -> Vec<Line<'static>> {
+fn render_table(rows: &[String], theme: &super::theme::UiTheme) -> Vec<Line<'static>> {
     let parsed: Vec<Vec<String>> = rows
         .iter()
         .map(|r| {
@@ -565,7 +585,7 @@ fn render_table(rows: &[String]) -> Vec<Line<'static>> {
         }
     }
     let header = parsed.len() > 1 && is_sep(&parsed[1]);
-    let frame_style = Style::new().fg(Color::DarkGray);
+    let frame_style = Style::new().fg(theme.border);
     parsed
         .iter()
         .enumerate()

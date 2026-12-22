@@ -39,9 +39,12 @@ pub use cache::{
     OutputRep, OutputRepKind, Rendered, collect_output_reps, is_latex_raw, notebook_language,
     output_image_bytes, output_image_mime,
 };
-pub use csv::{CsvDelimiter, SortOrder, compare_cells, parse_csv};
+pub use csv::{
+    CsvDelimiter, CsvTable, SortOrder, compare_cells, compute_column_stats, matches_csv_filter,
+    parse_csv, table_to_csv, table_to_markdown,
+};
 pub use dashboard::{DASH_ACTIONS, DashboardState};
-pub use tree::{ProjectTree, TREE_W};
+pub use tree::{ProjectTree, TREE_W, TreeClipOp, TreeClipboard};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_image_popup, draw_kernels, draw_logs,
@@ -206,7 +209,7 @@ fn card_border_style(_cell: &Cell, pick: Pick, theme: &UiTheme) -> Style {
         Pick::Off => theme.border,
     };
     let s = Style::new().fg(color);
-    if pick != Pick::Off { s.add_modifier(Modifier::BOLD) } else { s.add_modifier(Modifier::DIM) }
+    if pick != Pick::Off { s.add_modifier(Modifier::BOLD) } else { s }
 }
 
 fn cell_label(cell: &Cell, run: Option<bool>) -> String {
@@ -261,7 +264,7 @@ fn card_top_line(
     }
     push_exec_time_span(&mut spans, run, run_elapsed, elapsed, theme);
     let badge = run_corner_badge(run, spin, theme);
-    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 2);
+    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
     let used: usize = spans.iter().map(Span::width).sum();
     let fill = (width as usize).saturating_sub(used + 2 + badge_w);
     if let Some((text, style)) = badge {
@@ -326,6 +329,13 @@ fn run_corner_badge(run: Option<bool>, spin: &str, theme: &UiTheme) -> Option<(S
         let label = if started { format!(" {spin} running ") } else { format!(" {spin} queued  ") };
         (label, Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD))
     })
+}
+
+fn waiting_line(spin: &str, theme: &UiTheme) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(format!("{spin} "), Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD)),
+        Span::styled("waiting for output…", Style::new().fg(theme.muted)),
+    ])
 }
 
 fn loading_rows_for(running: bool, collapsed: bool, v: &CellView) -> usize {
@@ -427,10 +437,6 @@ fn gutter_span(cell: &Cell, pick: Pick, theme: &UiTheme) -> Span<'static> {
     Span::styled("▌ ", style)
 }
 
-/// Cell header: gutter, label (`In [3]`, `markdown`, ...), edit marker,
-/// timing, then a rule to the right edge so cells read as separate blocks.
-/// `run`: None = idle, Some(false) = queued, Some(true) = executing.
-#[allow(clippy::too_many_arguments)]
 fn magic_badge(cell: &Cell) -> Option<&'static str> {
     if cell.cell_type != "code" {
         return None;
@@ -445,6 +451,10 @@ fn magic_badge(cell: &Cell) -> Option<&'static str> {
     }
 }
 
+/// Cell header: gutter, label (`In [3]`, `markdown`, ...), edit marker,
+/// timing, then a rule to the right edge so cells read as separate blocks.
+/// `run`: None = idle, Some(false) = queued, Some(true) = executing.
+#[allow(clippy::too_many_arguments)]
 fn header_line(
     cell: &Cell,
     pick: Pick,
@@ -475,7 +485,7 @@ fn header_line(
     let rule = if pick != Pick::Off {
         bstyle
     } else {
-        Style::new().fg(theme.border).add_modifier(Modifier::DIM)
+        Style::new().fg(theme.border)
     };
     let mut spans =
         vec![gutter_span(cell, pick, theme), Span::styled(format!(" {label} "), label_style)];
@@ -493,7 +503,7 @@ fn header_line(
     }
     push_exec_time_span(&mut spans, run, run_elapsed, elapsed, theme);
     let badge = run_corner_badge(run, spin, theme);
-    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 2);
+    let badge_w = badge.as_ref().map_or(0, |(s, _)| s.width() + 1);
     let used: usize = spans.iter().map(Span::width).sum();
     let fill = (width as usize).saturating_sub(used + 1 + badge_w);
     if let Some((text, style)) = badge {
@@ -593,6 +603,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         &app.rendered.theme,
         &crate::config::get().ui.colors,
     );
+    if let Some(bg) = theme.canvas_bg {
+        frame.render_widget(
+            ratatui::widgets::Block::default().style(Style::new().bg(bg)),
+            frame.area(),
+        );
+    }
+    app.rendered.set_ui_theme(theme.clone());
     let lay = layout(app, frame.area());
     app.view.tree_area = lay.tree_area.unwrap_or_default();
     if let Some(ta) = lay.tree_area {
@@ -1080,10 +1097,7 @@ fn paint_cells(
             } else if local < foot_row {
                 let out_line = if loading_row > 0 && v.win_rows == 0 {
                     if local - out_start == loading_row / 2 {
-                        Line::styled(
-                            format!("{spin} waiting for output…"),
-                            Style::new().fg(theme.muted),
-                        )
+                        waiting_line(spin, theme)
                     } else {
                         Line::raw("")
                     }
@@ -1133,7 +1147,7 @@ fn paint_cells(
             let rail_st = if pick(ci) != Pick::Off {
                 Style::new().fg(theme.border_active)
             } else {
-                Style::new().fg(theme.border).add_modifier(Modifier::DIM)
+                Style::new().fg(theme.border)
             };
             let paint_out_surface = |mut line: Line<'static>| -> Line<'static> {
                 line.spans.insert(0, Span::styled("│ ", rail_st));
@@ -1212,10 +1226,7 @@ fn paint_cells(
             } else if has_out && local < out_foot {
                 let out_line = if loading_row > 0 && v.win_rows == 0 {
                     if local - out_start == loading_row / 2 {
-                        Line::styled(
-                            format!("{spin} waiting for output…"),
-                            Style::new().fg(theme.muted),
-                        )
+                        waiting_line(spin, theme)
                     } else {
                         Line::raw("")
                     }
@@ -1464,7 +1475,7 @@ fn paint_fullscreen_stacked(
         } else if !block.collapsed && out_scroll + r < out_len {
             block.wrap.rows[block.src_rows() + out_scroll + r].clone()
         } else if r == o_rows / 2 && out_len == 0 && run.is_some() {
-            Line::styled(format!("{spin} waiting for output…"), Style::new().fg(theme.muted))
+            waiting_line(spin, theme)
         } else if r == 0 && out_len == 0 && run.is_none() {
             Line::styled("(no output)", Style::new().fg(theme.muted))
         } else {
@@ -1621,7 +1632,7 @@ fn paint_split_cell(
         } else if !block.collapsed && out_scroll + r < out_len {
             out_wrapped[out_scroll + r].clone()
         } else if r == r_rows / 2 && out_len == 0 && run.is_some() {
-            Line::styled(format!("{spin} waiting for output…"), Style::new().fg(theme.muted))
+            waiting_line(spin, theme)
         } else if r == 0 && out_len == 0 && run.is_none() {
             Line::styled("(no output)", Style::new().fg(theme.muted))
         } else {
@@ -1864,15 +1875,12 @@ fn paint_overlays(
         match p.kind {
             crate::app::PromptKind::Command => {
                 let found = crate::app::cmd_completions(p.typed(), &app.exec.installed);
-                draw_cmdline(
-                    frame,
-                    " Cmdline ",
-                    "› ",
-                    &p.buf,
-                    &found,
-                    p.menu.as_ref().map(|m| m.1),
-                    theme,
-                );
+                let chosen = p
+                    .menu
+                    .as_ref()
+                    .map(|m| m.1)
+                    .or_else(|| (p.buf.is_empty() && !found.is_empty()).then_some(0));
+                draw_cmdline(frame, " Cmdline ", "› ", &p.buf, &found, chosen, theme);
             }
             crate::app::PromptKind::Search => {
                 draw_cmdline(frame, " Search ", "/ ", &p.buf, &[], None, theme);
@@ -2001,11 +2009,14 @@ fn draw_cmdline(
     let mut rect = centered(area, area.width.saturating_sub(6).clamp(26, 72), 3);
     rect.y = (area.y + area.height / 4).min(area.bottom().saturating_sub(rect.height));
     let accent = Style::new().fg(theme.accent);
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(accent)
+        .border_style(theme.panel_bg.map_or(accent, |bg| accent.bg(bg)))
         .title(Line::styled(title, accent).centered())
         .padding(Padding::horizontal(1));
+    if let Some(bg) = theme.panel_bg {
+        block = block.style(Style::new().bg(bg));
+    }
     let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
@@ -2015,35 +2026,46 @@ fn draw_cmdline(
     let skip = text.chars().count().saturating_sub(room);
     let tail: String = text.chars().skip(skip).collect();
     frame.set_cursor_position((inner.x + prefix_w as u16 + tail.width() as u16, inner.y));
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled(prefix, accent), Span::raw(tail)])),
-        inner,
-    );
+    let mut p = Paragraph::new(Line::from(vec![Span::styled(prefix, accent), Span::raw(tail)]));
+    if let Some(bg) = theme.panel_bg {
+        p = p.style(Style::new().bg(bg));
+    }
+    frame.render_widget(p, inner);
     // the completions: as many rows as fit below, scrolled to the chosen one
     let rows = found.len().min(8).min(area.bottom().saturating_sub(rect.bottom() + 2) as usize);
     if rows == 0 {
         return;
     }
     let menu = Rect { y: rect.bottom(), height: rows as u16 + 2, ..rect };
-    let block = Block::bordered()
+    let border_st = Style::new().fg(theme.border);
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(theme.border))
+        .border_style(theme.panel_bg.map_or(border_st, |bg| border_st.bg(bg)))
         .padding(Padding::horizontal(1));
+    if let Some(bg) = theme.panel_bg {
+        block = block.style(Style::new().bg(bg));
+    }
     let inner = block.inner(menu);
     let name_w = found.iter().map(|(c, _)| c.width()).max().unwrap_or(0);
     let first = chosen.map_or(0, |c| (c + 1).saturating_sub(rows));
+    let sel_st = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let lines: Vec<Line> = found
         .iter()
         .enumerate()
         .skip(first)
         .take(rows)
         .map(|(i, (cmd, note))| {
+            let mark = match chosen {
+                Some(c) if c == i => "▎ ",
+                Some(_) => "  ",
+                None => "",
+            };
             let line = Line::from(vec![
-                Span::raw(format!("{cmd:name_w$}  ")),
+                Span::raw(format!("{mark}{cmd:name_w$}  ")),
                 Span::styled(*note, Style::new().fg(theme.muted)),
             ]);
             if chosen == Some(i) {
-                line.style(Style::new().add_modifier(Modifier::REVERSED))
+                line.style(sel_st)
             } else {
                 line
             }
@@ -2051,7 +2073,11 @@ fn draw_cmdline(
         .collect();
     frame.render_widget(Clear, menu);
     frame.render_widget(block, menu);
-    frame.render_widget(Paragraph::new(lines), inner);
+    let mut mp = Paragraph::new(lines);
+    if let Some(bg) = theme.panel_bg {
+        mp = mp.style(Style::new().bg(bg));
+    }
+    frame.render_widget(mp, inner);
 }
 
 fn line_chars(line: &Line) -> usize {

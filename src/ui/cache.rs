@@ -81,6 +81,7 @@ fn output_image_hash(output: &Value, full: bool, width: u16, max_rows: u16) -> u
 pub struct Rendered {
     pub(super) syntaxes: Syntaxes,
     pub(super) theme: Theme,
+    pub(super) ui_theme: super::theme::UiTheme,
     pub(super) picker: Option<Picker>,
     /// Notebook directory: markdown image paths resolve relative to it.
     pub(super) dir: std::path::PathBuf,
@@ -325,11 +326,14 @@ impl Syntaxes {
     /// The grammar for `token` (a name or an extension) and the set it belongs
     /// to, which highlighting needs. A user grammar wins over a bundled one.
     pub(super) fn find(&self, token: &str) -> Option<(&SyntaxReference, &SyntaxSet)> {
-        self.user
-            .as_deref()
-            .into_iter()
-            .chain([self.bundled])
-            .find_map(|set| Some((set.find_syntax_by_token(token)?, set)))
+        let lookup = |t: &str| {
+            self.user
+                .as_deref()
+                .into_iter()
+                .chain([self.bundled])
+                .find_map(|set| Some((set.find_syntax_by_token(t)?, set)))
+        };
+        lookup(token).or_else(|| (token == "bash").then(|| lookup("sh")).flatten())
     }
 
     fn plain_text(&self) -> (&SyntaxReference, &SyntaxSet) {
@@ -384,10 +388,14 @@ fn syntax_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
 impl Rendered {
     pub fn build(nb: &Notebook, picker: Option<Picker>, dir: std::path::PathBuf) -> Self {
         let syntaxes = Syntaxes::load();
-        let theme = resolve_syntax_theme(&crate::config::get().theme);
+        let cfg = crate::config::get();
+        let theme = resolve_syntax_theme(&cfg.theme);
+        let ui_theme =
+            super::theme::UiTheme::resolve_with_syntax(cfg.ui_theme(), &theme, &cfg.ui.colors);
         let mut r = Self {
             syntaxes,
             theme,
+            ui_theme,
             picker,
             dir,
             lang: notebook_language(nb),
@@ -506,6 +514,16 @@ impl Rendered {
                 if !b.images.is_empty() {
                     b.laid_for = None;
                 }
+            }
+        }
+    }
+
+    pub(super) fn set_ui_theme(&mut self, ui_theme: super::theme::UiTheme) {
+        if self.ui_theme != ui_theme {
+            self.ui_theme = ui_theme;
+            for b in &mut self.blocks {
+                b.evict();
+                b.laid_for = None;
             }
         }
     }
@@ -774,6 +792,34 @@ impl Rendered {
 
     /// Syntax-highlight source text (used for cached blocks and the live editor).
     /// `lang` may be a name ("rust", "python") or an extension ("rs", "py").
+    /// Highlight a `%%bash` / `%%sh` / `%%sql` magic cell by styling line 1 as
+    /// a magic header instead of feeding `%%...` into the target language lexer.
+    pub(super) fn highlight_magic_cell(&self, source: &str, lang: &str) -> Vec<Line<'static>> {
+        let (hdr, rest) = source.split_once('\n').unwrap_or((source, ""));
+        let hdr = hdr.trim_end_matches('\r');
+        let hdr_line = match hdr.find(char::is_whitespace) {
+            Some(ws) => Line::from(vec![
+                Span::styled(
+                    hdr[..ws].to_string(),
+                    Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    hdr[ws..].to_string(),
+                    Style::new().fg(Color::DarkGray).add_modifier(Modifier::ITALIC),
+                ),
+            ]),
+            None => Line::styled(
+                hdr.to_string(),
+                Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
+            ),
+        };
+        let mut out = vec![hdr_line];
+        if !rest.is_empty() {
+            out.extend(self.highlight(rest, lang));
+        }
+        out
+    }
+
     pub fn highlight(&self, source: &str, lang: &str) -> Vec<Line<'static>> {
         let (syntax, set) = self.syntaxes.find(lang).unwrap_or_else(|| self.syntaxes.plain_text());
         let mut hl = HighlightLines::new(syntax, &self.theme);
@@ -840,6 +886,10 @@ impl Rendered {
             (l, im, Vec::new())
         } else if est {
             (Self::plain(&cell.source), Vec::new(), Vec::new())
+        } else if cell.cell_type == "code"
+            && crate::magic::parse_cell_magic(&cell.source).is_some()
+        {
+            (self.highlight_magic_cell(&cell.source, self.cell_lang(cell)), Vec::new(), Vec::new())
         } else {
             (self.highlight(&cell.source, self.cell_lang(cell)), Vec::new(), Vec::new())
         };
@@ -885,7 +935,11 @@ impl Rendered {
             } else if let Some(img) = typeset.then(|| self.try_latex(output, est)).flatten() {
                 self.push_image(img, &mut lines, &mut images);
             } else if let Some(csv_val) = data.and_then(|d| d.get("text/csv")) {
-                lines.extend(super::csv::render_inline_table(&join_multiline(csv_val), est));
+                lines.extend(super::csv::render_inline_table(
+                    &join_multiline(csv_val),
+                    est,
+                    &self.ui_theme,
+                ));
             } else if let Some(json_val) = data.and_then(|d| d.get("application/json")) {
                 let pretty = pretty_json_value(json_val);
                 if est {
@@ -1666,10 +1720,25 @@ pub(super) fn output_lines_from_text(text: String, style: Style) -> Vec<Line<'st
                     return l.style(style);
                 }
                 // IPython < 9.14 marks a traceback's error range with only
-                // bg:ansiyellow, leaving syntax colours unreadable on it
+                // bg:ansiyellow, leaving syntax colours unreadable on it;
+                // strip dark neutral ANSI backgrounds (e.g. traceback code blocks)
+                // so they inherit the active theme's canvas/panel background.
                 for s in &mut l.spans {
                     if matches!(s.style.bg, Some(Color::Yellow | Color::LightYellow)) {
                         s.style.fg = Some(Color::Black);
+                    } else if matches!(
+                        s.style.bg,
+                        Some(
+                            Color::Reset
+                                | Color::Black
+                                | Color::DarkGray
+                                | Color::Indexed(232..=242)
+                        )
+                    ) || matches!(
+                        s.style.bg,
+                        Some(Color::Rgb(r, g, b)) if r < 60 && g < 60 && b < 60
+                    ) {
+                        s.style.bg = None;
                     }
                 }
                 l

@@ -240,11 +240,19 @@ impl App {
                         KeyCode::Char('#') if !is_csv => {
                             view.line_numbers = !view.line_numbers;
                         }
-                        KeyCode::Char('n') if !is_csv && !view.filter.is_empty() => {
-                            view.match_idx = view.match_idx.saturating_add(1);
+                        KeyCode::Char('n') if !view.filter.is_empty() => {
+                            if is_csv {
+                                view.csv_row = view.csv_row.saturating_add(1);
+                            } else {
+                                view.match_idx = view.match_idx.saturating_add(1);
+                            }
                         }
-                        KeyCode::Char('N') if !is_csv && !view.filter.is_empty() => {
-                            view.match_idx = view.match_idx.saturating_sub(1);
+                        KeyCode::Char('N') if !view.filter.is_empty() => {
+                            if is_csv {
+                                view.csv_row = view.csv_row.saturating_sub(1);
+                            } else {
+                                view.match_idx = view.match_idx.saturating_sub(1);
+                            }
                         }
                         KeyCode::Char('w') if !is_csv => {
                             view.wrap ^= true;
@@ -286,6 +294,52 @@ impl App {
                                 view.csv_sort_col = Some(view.csv_col);
                                 view.csv_sort_order = crate::ui::SortOrder::Asc;
                             }
+                        }
+                        KeyCode::Char('F') => {
+                            view.grep_only = !view.grep_only;
+                            view.top = 0;
+                            view.match_idx = 0;
+                            if is_csv {
+                                view.note = Some(if view.grep_only {
+                                    "filter: active".into()
+                                } else {
+                                    "filter: normal".into()
+                                });
+                            }
+                        }
+                        KeyCode::Char('C') => {
+                            view.case_sensitive = !view.case_sensitive;
+                            view.match_idx = 0;
+                            if is_csv {
+                                view.csv_row = 0;
+                                view.top = 0;
+                            }
+                            view.note = Some(if view.case_sensitive {
+                                "case: sensitive".into()
+                            } else {
+                                "case: insensitive".into()
+                            });
+                        }
+                        KeyCode::Char('f') if is_csv => {
+                            view.csv_freeze = !view.csv_freeze;
+                        }
+                        KeyCode::Char('S') if is_csv => {
+                            view.csv_stats = !view.csv_stats;
+                        }
+                        KeyCode::Char('c') => {
+                            if is_csv {
+                                return self.yank_csv_markdown();
+                            }
+                            let text = view
+                                .reps
+                                .get(view.rep_idx)
+                                .map(|r| r.raw.clone())
+                                .unwrap_or_default();
+                            view.note = Some("copied output".into());
+                            return Action::Copy(text);
+                        }
+                        KeyCode::Char('w') | KeyCode::Char('W') => {
+                            self.save_active_output_view();
                         }
                         KeyCode::Char('y') if is_csv => {
                             return self.yank_csv_selection(false);
@@ -427,8 +481,8 @@ impl App {
                 KeyCode::Char('d') => self.open_path(path, true),
                 _ => {}
             },
-            Confirm::DeletePath(path) => match k {
-                KeyCode::Char('y' | 'd') => {
+            Confirm::DeletePath(path) => {
+                if let KeyCode::Char('y' | 'd') = k {
                     let res = if path.is_dir() {
                         std::fs::remove_dir(&path)
                     } else {
@@ -444,8 +498,7 @@ impl App {
                         }
                     }
                 }
-                _ => {}
-            },
+            }
         }
     }
 
@@ -1543,6 +1596,20 @@ impl App {
             }
             return Action::None;
         }
+        if self.pending == Some(super::Prefix::Leader) {
+            self.pending = None;
+            if key.code == KeyCode::Char('e') {
+                self.toggle_tree();
+            }
+            return Action::None;
+        }
+        if !ctrl
+            && !key.modifiers.contains(KeyModifiers::ALT)
+            && matches!(key.code, KeyCode::Char(c) if Some(c) == self.leader)
+        {
+            self.pending = Some(super::Prefix::Leader);
+            return Action::None;
+        }
         match key.code {
             KeyCode::Char('n') if ctrl => self.toggle_tree(),
             KeyCode::Char('l') if ctrl => self.tree.focused = false,
@@ -1596,7 +1663,7 @@ impl App {
             KeyCode::Char('a') => {
                 self.prompt = Some(Prompt::new(PromptKind::TreeNew, String::new()));
             }
-            KeyCode::Char('r') => {
+            KeyCode::Char('r') | KeyCode::Char('e') => {
                 if let Some(name) = self.tree.selected_node().map(|n| n.name.clone()) {
                     self.prompt = Some(Prompt::new(PromptKind::TreeRename, name));
                 }
@@ -1607,9 +1674,28 @@ impl App {
                 }
             }
             KeyCode::Char('y') => {
+                if let Some((path, name)) =
+                    self.tree.selected_node().map(|n| (n.path.clone(), n.name.clone()))
+                {
+                    self.tree.clipboard =
+                        Some(crate::ui::TreeClipboard { path, op: crate::ui::TreeClipOp::Copy });
+                    self.message = Some(format!("yanked {name}"));
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some((path, name)) =
+                    self.tree.selected_node().map(|n| (n.path.clone(), n.name.clone()))
+                {
+                    self.tree.clipboard =
+                        Some(crate::ui::TreeClipboard { path, op: crate::ui::TreeClipOp::Cut });
+                    self.message = Some(format!("cut {name}"));
+                }
+            }
+            KeyCode::Char('p') => self.tree_paste(),
+            KeyCode::Char('Y') => {
                 if let Some(path) = self.tree.selected_node().map(|n| n.path.display().to_string())
                 {
-                    self.message = Some(format!("copied {path}"));
+                    self.message = Some(format!("copied path {path}"));
                     return Action::Copy(path);
                 }
             }
@@ -1631,7 +1717,7 @@ impl App {
             return;
         }
         let ext = node.path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if matches!(ext, "ipynb" | "py") {
+        if ext == "ipynb" || (ext == "py" && is_percent_notebook(&node.path)) {
             self.open_path(node.path, false);
             return;
         }
@@ -1664,13 +1750,21 @@ impl App {
         let is_dir = rel.ends_with('/') || rel.ends_with(std::path::MAIN_SEPARATOR);
         let clean = rel.trim_end_matches(['/', '\\']);
         let target = base.join(clean);
-        let res = if is_dir {
-            std::fs::create_dir_all(&target)
+        if target.exists() {
+            self.message = Some(format!("{clean} already exists"));
+            return;
+        }
+        let res: anyhow::Result<()> = if is_dir {
+            std::fs::create_dir_all(&target).map_err(Into::into)
         } else {
             if let Some(p) = target.parent() {
                 let _ = std::fs::create_dir_all(p);
             }
-            std::fs::File::create(&target).map(|_| ())
+            if target.extension().and_then(|e| e.to_str()) == Some("ipynb") {
+                crate::notebook::Notebook::new_empty().save(&target)
+            } else {
+                std::fs::File::create(&target).map(|_| ()).map_err(Into::into)
+            }
         };
         match res {
             Ok(()) => {
@@ -1702,6 +1796,71 @@ impl App {
                 self.message = Some(format!("renamed to {new_name}"));
             }
             Err(e) => self.message = Some(format!("rename failed: {e}")),
+        }
+    }
+
+    pub(super) fn tree_paste(&mut self) {
+        let Some(clip) = self.tree.clipboard.clone() else {
+            self.message = Some("nothing yanked or cut".into());
+            return;
+        };
+        if !clip.path.exists() {
+            self.tree.clipboard = None;
+            self.message = Some("source no longer exists".into());
+            return;
+        }
+        let Some(file_name) = clip.path.file_name().map(std::ffi::OsStr::to_os_string) else {
+            return;
+        };
+        let target_dir = match self.tree.selected_node() {
+            Some(n) if n.is_dir => n.path.clone(),
+            Some(n) => n.path.parent().map(PathBuf::from).unwrap_or_else(|| self.tree.root.clone()),
+            None => self.tree.root.clone(),
+        };
+        if clip.path.is_dir() && target_dir.starts_with(&clip.path) {
+            self.message = Some("cannot paste a folder into itself".into());
+            return;
+        }
+        let dest = match clip.op {
+            crate::ui::TreeClipOp::Cut => {
+                let d = target_dir.join(&file_name);
+                if d == clip.path {
+                    self.tree.clipboard = None;
+                    self.message = Some("already in target folder".into());
+                    return;
+                }
+                if d.exists() {
+                    self.message = Some(format!("{} already exists", file_name.to_string_lossy()));
+                    return;
+                }
+                d
+            }
+            crate::ui::TreeClipOp::Copy => unique_copy_dest(&target_dir, &file_name),
+        };
+
+        let res = match clip.op {
+            crate::ui::TreeClipOp::Cut => std::fs::rename(&clip.path, &dest),
+            crate::ui::TreeClipOp::Copy => {
+                if clip.path.is_dir() {
+                    copy_dir_all(&clip.path, &dest)
+                } else {
+                    std::fs::copy(&clip.path, &dest).map(|_| ())
+                }
+            }
+        };
+        match res {
+            Ok(()) => {
+                self.tree.clipboard = None;
+                self.tree.expanded.insert(target_dir);
+                self.tree.refresh();
+                if let Some(idx) = self.tree.entries.iter().position(|e| e.path == dest) {
+                    self.tree.selected = idx;
+                }
+                let verb = if clip.op == crate::ui::TreeClipOp::Cut { "moved" } else { "copied" };
+                let name = dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                self.message = Some(format!("{verb} {name}"));
+            }
+            Err(e) => self.message = Some(format!("paste failed: {e}")),
         }
     }
 
@@ -1763,52 +1922,42 @@ impl App {
             .get(self.selected)
             .map(crate::ui::collect_output_reps)
             .unwrap_or_default();
-        if prefer_csv && !reps.iter().any(|r| r.kind == crate::ui::OutputRepKind::Csv) {
-            if let Some(raw) = reps
+        if prefer_csv
+            && !reps.iter().any(|r| r.kind == crate::ui::OutputRepKind::Csv)
+            && let Some(raw) = reps
                 .iter()
                 .find(|r| r.kind == crate::ui::OutputRepKind::Plain)
                 .map(|r| r.raw.clone())
-            {
-                reps.push(crate::ui::OutputRep {
-                    label: "csv",
-                    kind: crate::ui::OutputRepKind::Csv,
-                    raw,
-                });
-            }
+        {
+            reps.push(crate::ui::OutputRep {
+                label: "csv",
+                kind: crate::ui::OutputRepKind::Csv,
+                raw,
+            });
         }
         let rep_idx = reps.iter().position(|r| r.kind == crate::ui::OutputRepKind::Csv).unwrap_or(0);
         self.overlay = Some(Overlay::OutputView(OutputView {
-            top: 0,
-            x: 0,
             wrap: crate::config::get().ui.output_wrap,
-            filter: String::new(),
-            typing: false,
-            match_idx: 0,
-            line_numbers: false,
             reps,
             rep_idx,
-            csv_delim: crate::ui::CsvDelimiter::Auto,
-            csv_header: true,
-            csv_col: 0,
-            csv_col_offset: 0,
-            csv_row: 0,
-            csv_sort_col: None,
-            csv_sort_order: crate::ui::SortOrder::None,
-            note: None,
+            ..OutputView::default()
         }));
     }
 
-    fn yank_csv_selection(&mut self, whole_row: bool) -> Action {
-        let Some(Overlay::OutputView(view)) = &mut self.overlay else {
-            return Action::None;
-        };
+    fn prepare_csv_view_table(view: &OutputView) -> Option<crate::ui::CsvTable> {
         let raw = view.reps.get(view.rep_idx).map(|r| r.raw.as_str()).unwrap_or("");
-        let Some(mut table) = crate::ui::parse_csv(raw, view.csv_delim, view.csv_header) else {
-            return Action::None;
-        };
+        let mut table = crate::ui::parse_csv(raw, view.csv_delim, view.csv_header)?;
         if !view.filter.is_empty() {
-            let needle = view.filter.to_lowercase();
-            table.rows.retain(|r| r.iter().any(|c| c.to_lowercase().contains(&needle)));
+            let headers = table.headers.clone();
+            table.rows.retain(|r| {
+                crate::ui::matches_csv_filter(
+                    &headers,
+                    r,
+                    &view.filter,
+                    view.case_sensitive,
+                    view.csv_col,
+                )
+            });
         }
         if let Some(sc) = view.csv_sort_col
             && sc < table.ncols()
@@ -1823,6 +1972,58 @@ impl App {
                 crate::ui::SortOrder::None => {}
             }
         }
+        Some(table)
+    }
+
+    fn yank_csv_markdown(&mut self) -> Action {
+        let Some(Overlay::OutputView(view)) = &mut self.overlay else {
+            return Action::None;
+        };
+        let Some(table) = Self::prepare_csv_view_table(view) else {
+            return Action::None;
+        };
+        let md = crate::ui::table_to_markdown(&table, 200);
+        let n = table.nrows().min(200);
+        view.note = Some(format!("copied {n} rows as markdown"));
+        Action::Copy(md)
+    }
+
+    fn save_active_output_view(&mut self) {
+        let Some(Overlay::OutputView(view)) = &mut self.overlay else {
+            return;
+        };
+        let rep = view.reps.get(view.rep_idx);
+        let (ext, content) = match rep.map(|r| (r.kind, r.raw.as_str())) {
+            Some((crate::ui::OutputRepKind::Csv, _)) => {
+                let Some(table) = Self::prepare_csv_view_table(view) else {
+                    view.note = Some("nothing to save".into());
+                    return;
+                };
+                ("csv", crate::ui::table_to_csv(&table))
+            }
+            Some((crate::ui::OutputRepKind::Json, raw)) => ("json", raw.to_string()),
+            Some((crate::ui::OutputRepKind::Markdown, raw)) => ("md", raw.to_string()),
+            Some((_, raw)) => ("txt", raw.to_string()),
+            None => {
+                view.note = Some("nothing to save".into());
+                return;
+            }
+        };
+        let dest = std::env::temp_dir()
+            .join(format!("jotter-output-cell-{}.{ext}", self.selected + 1));
+        match std::fs::write(&dest, content) {
+            Ok(()) => view.note = Some(format!("saved {}", dest.display())),
+            Err(e) => view.note = Some(format!("save failed: {e}")),
+        }
+    }
+
+    fn yank_csv_selection(&mut self, whole_row: bool) -> Action {
+        let Some(Overlay::OutputView(view)) = &mut self.overlay else {
+            return Action::None;
+        };
+        let Some(table) = Self::prepare_csv_view_table(view) else {
+            return Action::None;
+        };
         let Some(row) = table.rows.get(view.csv_row.min(table.rows.len().saturating_sub(1))) else {
             view.note = Some("no row to copy".into());
             return Action::None;
@@ -1870,4 +2071,50 @@ impl App {
             Err(e) => self.message = Some(format!("save image failed: {e}")),
         }
     }
+}
+
+fn is_percent_notebook(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|s| {
+        s.lines().any(|l| {
+            let t = l.trim_start();
+            t == "# %%" || t.starts_with("# %% ") || t.starts_with("#%%")
+        })
+    })
+}
+
+fn unique_copy_dest(dir: &std::path::Path, file_name: &std::ffi::OsStr) -> PathBuf {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = std::path::Path::new(file_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("copy");
+    let ext = p.extension().and_then(|e| e.to_str());
+    for n in 1..1000 {
+        let suffix = if n == 1 { "_copy".to_string() } else { format!("_copy{n}") };
+        let name = match ext {
+            Some(e) => format!("{stem}{suffix}.{e}"),
+            None => format!("{stem}{suffix}"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }

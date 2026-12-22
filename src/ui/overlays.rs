@@ -46,6 +46,14 @@ pub(super) fn modal(
     inner
 }
 
+fn panel_para<'a>(lines: Vec<Line<'a>>, theme: &UiTheme) -> Paragraph<'a> {
+    let mut p = Paragraph::new(lines);
+    if let Some(bg) = theme.panel_bg {
+        p = p.style(Style::new().bg(bg));
+    }
+    p
+}
+
 /// A `w`x`h` rect centered in `outer`, clamped to fit.
 pub(super) fn centered(outer: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(outer.width), h.min(outer.height));
@@ -64,13 +72,10 @@ fn overlay_rect(outer: Rect, w: u16, h: u16) -> Rect {
     if most(w, outer.width) || most(h, outer.height) { outer } else { centered(outer, w, h) }
 }
 
-/// Selection highlight style inside floating menus: themed `panel_sel` band
-/// when available, falling back to `REVERSED`.
+/// Selection highlight style inside floating menus: accent foreground + bold,
+/// without changing the row background.
 fn selected_row_style(theme: &UiTheme) -> Style {
-    match theme.panel_sel {
-        Some(sel) => Style::new().bg(sel).add_modifier(Modifier::BOLD),
-        None => Style::new().add_modifier(Modifier::REVERSED),
-    }
+    Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
 }
 
 /// The notebook's kernel isn't installed, or `:kernel`: a filter field over
@@ -83,7 +88,8 @@ pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick, the
     let mut lines = vec![Line::from(format!("› {}▏", pick.filter))];
     let sel_style = selected_row_style(theme);
     lines.extend(shown.iter().enumerate().skip(first).take(ROWS).map(|(i, k)| {
-        let line = Line::from(format!("  {k}"));
+        let mark = if i == pick.selected { "▎ " } else { "  " };
+        let line = Line::from(format!("{mark}{k}"));
         if i == pick.selected { line.style(sel_style) } else { line }
     }));
     if shown.is_empty() {
@@ -95,7 +101,7 @@ pub(super) fn draw_kernels(frame: &mut Frame, pick: &crate::app::KernelPick, the
     let esc = if pick.switch { "Esc cancels" } else { "Esc none" };
     let hint = format!("type to filter · ↑↓ · Enter starts · {esc}");
     let inner = modal(frame, area, title, &hint, theme);
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(panel_para(lines, theme), inner);
 }
 
 /// Kernel `input()`: a centered modal prompt (all keys already route to it).
@@ -197,7 +203,7 @@ pub(super) fn draw_logs(frame: &mut Frame, logs: &mut crate::app::Logs, theme: &
             inner,
         );
     } else {
-        frame.render_widget(Paragraph::new(lines).scroll((0, logs.x as u16)), inner);
+        frame.render_widget(panel_para(lines, theme).scroll((0, logs.x as u16)), inner);
     }
 }
 
@@ -603,7 +609,7 @@ pub(super) fn draw_pager(frame: &mut Frame, pager: &mut crate::app::Pager, theme
     let panel = overlay_rect(area, (content.max(labels).min(max) + 4) as u16, rows as u16 + 2);
     let inner = modal(frame, panel, &title, hint, theme);
     let lines: Vec<Line> = lines.into_iter().skip(pager.top).take(rows).collect();
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(panel_para(lines, theme), inner);
 }
 
 /// `D`: debug facts about the selected cell (already on the clipboard).
@@ -661,20 +667,24 @@ pub(super) fn draw_output_menu(
             Style::new().fg(theme.kernel_busy).add_modifier(Modifier::BOLD),
         ));
     }
+    let sel_style = selected_row_style(theme);
     lines.extend(items.iter().enumerate().map(|(i, (k, label, enabled))| {
+        let mark = if i == menu.selected { "▎ " } else { "  " };
         let mut line = if *enabled {
             Line::from(vec![
-                Span::styled(format!(" {k}  "), key_style),
+                Span::styled(mark, sel_style),
+                Span::styled(format!("{k}  "), key_style),
                 Span::raw((*label).to_string()),
             ])
         } else {
             Line::from(vec![
-                Span::styled(format!(" {k}  "), dim),
+                Span::styled(mark, sel_style),
+                Span::styled(format!("{k}  "), dim),
                 Span::styled((*label).to_string(), dim),
             ])
         };
         if i == menu.selected {
-            line = line.style(selected_row_style(theme));
+            line = line.style(sel_style);
         }
         line
     }));
@@ -694,7 +704,7 @@ pub(super) fn draw_output_menu(
         + 4;
     let area = centered(frame.area(), width as u16, lines.len() as u16 + 2);
     let inner = modal(frame, area, &title, hint, theme);
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(panel_para(lines, theme), inner);
 }
 
 /// Floating modal image viewer (`zp` / `zi` in popup mode / `O` -> `p`).
@@ -797,22 +807,30 @@ pub(super) fn draw_image_popup(
 /// Highlight all case-insensitive occurrences of `needle` inside `line`.
 fn highlight_line_matches(
     line: Line<'static>,
-    needle_lower: &str,
+    needle: &str,
+    case_sensitive: bool,
     hl_style: Style,
 ) -> (Line<'static>, bool) {
-    if needle_lower.is_empty() {
+    if needle.is_empty() {
         return (line, false);
     }
     let full: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
-    let lower = full.to_lowercase();
-    if !lower.contains(needle_lower) {
+    let (hay_owned, pat_owned);
+    let (hay, pat): (&str, &str) = if case_sensitive {
+        (&full, needle)
+    } else {
+        hay_owned = full.to_lowercase();
+        pat_owned = needle.to_lowercase();
+        (&hay_owned, &pat_owned)
+    };
+    if !hay.contains(pat) {
         return (line, false);
     }
     let mut match_ranges: Vec<(usize, usize)> = Vec::new();
     let mut start = 0;
-    while let Some(pos) = lower[start..].find(needle_lower) {
+    while let Some(pos) = hay[start..].find(pat) {
         let a = start + pos;
-        let b = a + needle_lower.len();
+        let b = a + pat.len();
         match_ranges.push((a, b));
         start = b.max(a + 1);
     }
@@ -887,22 +905,38 @@ pub(super) fn draw_output_view(
         0
     };
     let text_w = width.saturating_sub(ln_w).max(1);
-    let mut lines: Vec<Line<'static>> = if view.wrap {
+    let lines: Vec<Line<'static>> = if view.wrap {
         wrap_lines(&raw_lines, text_w as u16).rows
     } else {
         raw_lines
     };
 
-    let needle = view.filter.to_lowercase();
     let hl_style = Style::new().bg(theme.accent).fg(theme.badge_fg).add_modifier(Modifier::BOLD);
+    let mut numbered: Vec<(usize, Line<'static>)> =
+        lines.into_iter().enumerate().map(|(i, l)| (i + 1, l)).collect();
     let mut match_rows: Vec<usize> = Vec::new();
-    if !needle.is_empty() {
-        for (i, line) in lines.iter_mut().enumerate() {
-            let (hl, matched) = highlight_line_matches(std::mem::take(line), &needle, hl_style);
+    if !view.filter.is_empty() {
+        for (i, (_, line)) in numbered.iter_mut().enumerate() {
+            let (hl, matched) = highlight_line_matches(
+                std::mem::take(line),
+                &view.filter,
+                view.case_sensitive,
+                hl_style,
+            );
             *line = hl;
             if matched {
                 match_rows.push(i);
             }
+        }
+        if view.grep_only {
+            let kept: std::collections::HashSet<usize> = match_rows.iter().copied().collect();
+            let mut idx = 0usize;
+            numbered.retain(|_| {
+                let keep = kept.contains(&idx);
+                idx += 1;
+                keep
+            });
+            match_rows = (0..numbered.len()).collect();
         }
         if !match_rows.is_empty() {
             view.match_idx = view.match_idx.min(match_rows.len() - 1);
@@ -919,17 +953,19 @@ pub(super) fn draw_output_view(
         view.match_idx = 0;
     }
 
-    let total = lines.len();
+    let total = numbered.len();
     view.top = view.top.min(total.saturating_sub(rows));
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
+    let widest = numbered.iter().map(|(_, l)| l.width()).max().unwrap_or(0);
     view.x = if view.wrap { 0 } else { view.x.min(widest.saturating_sub(text_w)) };
 
     let wrap_tag = if view.wrap { "wrap" } else { "nowrap" };
+    let grep_tag = if view.grep_only { " · grep" } else { "" };
+    let case_tag = if view.case_sensitive { " · Aa" } else { "" };
     let mime_tag = rep
         .filter(|_| view.reps.len() > 1)
         .map(|r| format!(" · [{}]", r.label))
         .unwrap_or_default();
-    let match_tag = if !needle.is_empty() {
+    let match_tag = if !view.filter.is_empty() {
         if match_rows.is_empty() {
             " · [0 matches]".to_string()
         } else {
@@ -946,50 +982,53 @@ pub(super) fn draw_output_view(
     let note_tag = view.note.as_deref().map(|n| format!(" · {n}")).unwrap_or_default();
     let title = if total > rows {
         format!(
-            "output · cell {}{mime_tag} · {}–{} of {total} · {wrap_tag}{filter_tag}{match_tag}{note_tag}",
+            "output · cell {}{mime_tag} · {}–{} of {total} · {wrap_tag}{grep_tag}{case_tag}{filter_tag}{match_tag}{note_tag}",
             cell_idx + 1,
             view.top + 1,
             (view.top + rows).min(total)
         )
     } else {
         format!(
-            "output · cell {}{mime_tag} · {total} lines · {wrap_tag}{filter_tag}{match_tag}{note_tag}",
+            "output · cell {}{mime_tag} · {total} lines · {wrap_tag}{grep_tag}{case_tag}{filter_tag}{match_tag}{note_tag}",
             cell_idx + 1
         )
     };
     let hint = if view.typing {
         "Enter keeps · Esc clears"
     } else if view.wrap {
-        "j/k g/G scroll · / search · n/N next/prev · # lines · m mime · w nowrap · Y copy · q closes"
+        "j/k scroll · / search · F grep · C case · n/N next · # lines · m mime · w nowrap · W save · q closes"
     } else {
-        "h/j/k/l scroll · / search · n/N next/prev · # lines · m mime · w wrap · Y copy · q closes"
+        "h/j/k/l scroll · / search · F grep · C case · n/N next · # lines · m mime · w wrap · W save · q closes"
     };
     let inner = modal(frame, panel, &title, hint, theme);
-    if lines.is_empty() {
+    if numbered.is_empty() {
         frame.render_widget(
             Paragraph::new(Line::styled("(no text output)", Style::new().fg(theme.muted))),
             inner,
         );
     } else {
         let active_match_row = match_rows.get(view.match_idx).copied();
-        let digits = total.max(1).to_string().len();
+        let max_orig = numbered.last().map_or(1, |(n, _)| *n);
+        let digits = max_orig.max(1).to_string().len();
         let mut shown: Vec<Line<'static>> = Vec::with_capacity(rows);
-        for (idx, mut line) in lines.into_iter().enumerate().skip(view.top).take(rows) {
+        for (idx, (orig_ln, mut line)) in numbered.into_iter().enumerate().skip(view.top).take(rows)
+        {
             if !view.wrap && view.x > 0 {
                 line = super::slice_line_cols(line, view.x, text_w);
             }
             if view.line_numbers {
-                let is_hi = active_match_row == Some(idx) || (active_match_row.is_none() && idx == view.top);
+                let is_hi =
+                    active_match_row == Some(idx) || (active_match_row.is_none() && idx == view.top);
                 let num_st = if is_hi {
                     Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
                 } else {
                     Style::new().fg(theme.muted)
                 };
-                line.spans.insert(0, Span::styled(format!("{:>digits$} │ ", idx + 1), num_st));
+                line.spans.insert(0, Span::styled(format!("{:>digits$} │ ", orig_ln), num_st));
             }
             shown.push(line);
         }
-        frame.render_widget(Paragraph::new(shown), inner);
+        frame.render_widget(panel_para(shown, theme), inner);
     }
 }
 
@@ -1019,8 +1058,16 @@ fn draw_output_csv_view(
 
     let total_unfiltered = table.nrows();
     if !view.filter.is_empty() {
-        let needle = view.filter.to_lowercase();
-        table.rows.retain(|r| r.iter().any(|c| c.to_lowercase().contains(&needle)));
+        let headers = table.headers.clone();
+        table.rows.retain(|r| {
+            super::matches_csv_filter(
+                &headers,
+                r,
+                &view.filter,
+                view.case_sensitive,
+                view.csv_col,
+            )
+        });
     }
     let ncols = table.ncols();
     if let Some(sc) = view.csv_sort_col
@@ -1058,14 +1105,18 @@ fn draw_output_csv_view(
     let row_num_w = nrows.max(1).to_string().len() + 3;
     let table_w = avail_w.saturating_sub(row_num_w);
 
-    // Ensure active column `view.csv_col` is inside `[col_start..col_end)`.
-    let mut col_start = view.csv_col_offset.min(view.csv_col);
+    // Ensure active column `view.csv_col` is inside visible columns (with optional frozen col 0).
+    let frozen = view.csv_freeze && ncols > 1;
+    let frozen_w = if frozen { widths[0] + 3 } else { 0 };
+    let scroll_budget = table_w.saturating_sub(frozen_w);
+    let min_scroll = usize::from(frozen);
+    let mut col_start = view.csv_col_offset.max(min_scroll).min(view.csv_col.max(min_scroll));
     let fit_cols = |start: usize| -> usize {
         let mut used = 0usize;
         let mut end = start;
         while end < ncols {
             let cw = widths[end] + 2 + usize::from(end > start);
-            if end > start && used + cw > table_w {
+            if end > start && used + cw > scroll_budget {
                 break;
             }
             used += cw;
@@ -1073,11 +1124,17 @@ fn draw_output_csv_view(
         }
         end.max((start + 1).min(ncols))
     };
-    while fit_cols(col_start) <= view.csv_col && col_start < view.csv_col {
+    while view.csv_col >= min_scroll && fit_cols(col_start) <= view.csv_col && col_start < view.csv_col
+    {
         col_start += 1;
     }
     let col_end = fit_cols(col_start);
     view.csv_col_offset = col_start;
+    let mut visible_cols: Vec<usize> = Vec::with_capacity(ncols);
+    if frozen {
+        visible_cols.push(0);
+    }
+    visible_cols.extend(col_start..col_end);
 
     let sort_tag = view
         .csv_sort_col
@@ -1086,6 +1143,8 @@ fn draw_output_csv_view(
         .unwrap_or("");
     let active_col_name = table.headers.get(view.csv_col).map(String::as_str).unwrap_or("");
     let hdr_tag = if view.csv_header { "" } else { " · nohdr" };
+    let freeze_tag = if frozen { " · pin" } else { "" };
+    let case_tag = if view.case_sensitive { " · Aa" } else { "" };
     let filter_tag = match (view.typing, view.filter.is_empty()) {
         (true, _) => format!(" · /{}▏", view.filter),
         (false, false) => format!(" · /{} ({nrows}/{total_unfiltered})", view.filter),
@@ -1094,18 +1153,21 @@ fn draw_output_csv_view(
     let note_tag = view.note.as_deref().map(|n| format!(" · {n}")).unwrap_or_default();
     let row_pos = if nrows == 0 { 0 } else { view.csv_row + 1 };
     let title = format!(
-        "csv · cell {} · {nrows}×{ncols} · delim:{}{hdr_tag} · [{}: {active_col_name}{sort_tag}] · row {row_pos}/{nrows}{filter_tag}{note_tag}",
+        "csv · cell {} · {nrows}×{ncols} · delim:{}{hdr_tag}{freeze_tag}{case_tag} · [{}: {active_col_name}{sort_tag}] · row {row_pos}/{nrows}{filter_tag}{note_tag}",
         cell_idx + 1,
         view.csv_delim.label(),
         view.csv_col + 1,
     );
     let hint = if view.typing {
-        "Enter keeps · Esc clears"
+        "col:val col>n !term · Enter keeps · Esc clears"
     } else {
-        "h/j/k/l move · d delim · H header · s sort · / filter · y cell · Y row · m mime · q closes"
+        "hjkl move · s sort · / filter · S stats · f pin · c md · y/Y copy · w save · m mime · q close"
     };
     let inner = modal(frame, panel, &title, hint, theme);
-    let data_rows = (inner.height as usize).saturating_sub(2);
+    let stats_line = view.csv_stats.then(|| super::compute_column_stats(&table, view.csv_col));
+    // Reserve 4 lines for Style-4 frame: top border, header, header rule, bottom border.
+    let avail_rows = (inner.height as usize).saturating_sub(4 + usize::from(stats_line.is_some()));
+    let data_rows = avail_rows.div_ceil(2);
     if data_rows > 0 {
         if view.csv_row < view.top {
             view.top = view.csv_row;
@@ -1116,13 +1178,42 @@ fn draw_output_csv_view(
     view.top = view.top.min(nrows.saturating_sub(data_rows));
 
     let border_st = Style::new().fg(theme.border);
+    let dash_st = border_st;
     let rn_digits = nrows.max(1).to_string().len();
     let mut out: Vec<Line<'static>> = Vec::with_capacity(inner.height as usize);
 
+    let mut top_rule = format!("╭{}┬", "─".repeat(rn_digits + 2));
+    let mut hdr_rule = format!("├{}┼", "─".repeat(rn_digits + 2));
+    let mut dash_rule = format!("├{}┼", "╌".repeat(rn_digits + 2));
+    let mut bot_rule = format!("╰{}┴", "─".repeat(rn_digits + 2));
+    for (idx, &j) in visible_cols.iter().enumerate() {
+        if idx > 0 {
+            top_rule.push('┬');
+            hdr_rule.push('┼');
+            dash_rule.push('┼');
+            bot_rule.push('┴');
+        }
+        top_rule.push_str(&"─".repeat(widths[j] + 2));
+        hdr_rule.push_str(&"─".repeat(widths[j] + 2));
+        dash_rule.push_str(&"╌".repeat(widths[j] + 2));
+        bot_rule.push_str(&"─".repeat(widths[j] + 2));
+    }
+    top_rule.push('╮');
+    hdr_rule.push('┤');
+    dash_rule.push('┤');
+    bot_rule.push('╯');
+
+    // Top border
+    out.push(Line::styled(top_rule, border_st));
+
     // Frozen header row
-    let mut h_spans = vec![Span::styled(format!("{:>rn_digits$} │ ", "#"), Style::new().fg(theme.muted))];
-    for j in col_start..col_end {
-        if j > col_start {
+    let mut h_spans = vec![
+        Span::styled("│", border_st),
+        Span::styled(format!(" {:>rn_digits$} ", "#"), Style::new().fg(theme.muted)),
+        Span::styled("│", border_st),
+    ];
+    for (idx, &j) in visible_cols.iter().enumerate() {
+        if idx > 0 {
             h_spans.push(Span::styled("│", border_st));
         }
         let mut h_label = table.headers[j].trim().to_string();
@@ -1137,30 +1228,33 @@ fn draw_output_csv_view(
         };
         h_spans.push(Span::styled(cell_str, st));
     }
+    h_spans.push(Span::styled("│", border_st));
     out.push(Line::from(h_spans));
 
     // Frozen header separator
-    let mut rule = format!("{}─┼─", "─".repeat(rn_digits));
-    for (idx, j) in (col_start..col_end).enumerate() {
-        if idx > 0 {
-            rule.push('┼');
-        }
-        rule.push_str(&"─".repeat(widths[j] + 2));
-    }
-    out.push(Line::styled(rule, border_st));
+    out.push(Line::styled(hdr_rule, border_st));
 
-    // Scrollable data rows
+    // Scrollable data rows with Style-4 dashed row dividers
     let sel_style = selected_row_style(theme);
-    for (ri, row) in table.rows.iter().enumerate().skip(view.top).take(data_rows) {
+    for (step, (ri, row)) in
+        table.rows.iter().enumerate().skip(view.top).take(data_rows).enumerate()
+    {
+        if step > 0 {
+            out.push(Line::styled(dash_rule.clone(), dash_st));
+        }
         let is_cur_row = ri == view.csv_row;
         let rn_st = if is_cur_row {
             Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
         } else {
             Style::new().fg(theme.muted)
         };
-        let mut spans = vec![Span::styled(format!("{:>rn_digits$} │ ", ri + 1), rn_st)];
-        for j in col_start..col_end {
-            if j > col_start {
+        let mut spans = vec![
+            Span::styled("│", border_st),
+            Span::styled(format!(" {:>rn_digits$} ", ri + 1), rn_st),
+            Span::styled("│", border_st),
+        ];
+        for (idx, &j) in visible_cols.iter().enumerate() {
+            if idx > 0 {
                 spans.push(Span::styled("│", border_st));
             }
             let val = row.get(j).map(String::as_str).unwrap_or("");
@@ -1182,10 +1276,15 @@ fn draw_output_csv_view(
             };
             spans.push(Span::styled(text, st));
         }
+        spans.push(Span::styled("│", border_st));
         out.push(Line::from(spans));
     }
+    out.push(Line::styled(bot_rule, border_st));
+    if let Some(stats) = stats_line {
+        out.push(Line::styled(stats, Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)));
+    }
 
-    frame.render_widget(Paragraph::new(out), inner);
+    frame.render_widget(panel_para(out, theme), inner);
 }
 
 /// Help sections: (heading, [(keys, what)]). Keys are space-separated chords.
@@ -1415,8 +1514,8 @@ pub(super) fn draw_help(frame: &mut Frame, help: &mut crate::app::Help, theme: &
             Constraint::Length(col_w),
         ])
         .areas(body);
-        frame.render_widget(Paragraph::new(shown(left)), l);
-        frame.render_widget(Paragraph::new(shown(right)), r);
+        frame.render_widget(panel_para(shown(left), theme), l);
+        frame.render_widget(panel_para(shown(right), theme), r);
     } else {
         frame.render_widget(
             Paragraph::new(shown(left)),
@@ -1644,7 +1743,7 @@ pub(super) fn draw_prefix_hint(
     let y = body.y + body.height.saturating_sub(h);
     let area = Rect { x, y, width: w, height: h };
     let inner = modal(frame, area, &title, hint, theme);
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(panel_para(lines, theme), inner);
 }
 
 /// Top-right `nvim-notify`-style floating notification toast for `app.message`.
@@ -1707,13 +1806,7 @@ pub(super) fn draw_notify(
         width: w,
         height: h,
     };
-    let bg = crate::config::get()
-        .ui
-        .colors
-        .panel_bg
-        .as_deref()
-        .and_then(super::theme::parse_color)
-        .unwrap_or(Color::Reset);
+    let bg = theme.panel_bg.unwrap_or(Color::Reset);
     let fg = theme.output;
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -1775,13 +1868,7 @@ pub(super) fn draw_confirm(
         width: w,
         height: h,
     };
-    let bg = crate::config::get()
-        .ui
-        .colors
-        .panel_bg
-        .as_deref()
-        .and_then(super::theme::parse_color)
-        .unwrap_or(Color::Reset);
+    let bg = theme.panel_bg.unwrap_or(Color::Reset);
     let fg = theme.output;
     let level = theme.raw;
     let block = Block::bordered()

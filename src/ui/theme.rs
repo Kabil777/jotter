@@ -22,6 +22,7 @@ pub struct UiTheme {
     pub status_fg: Option<Color>,
     pub badge_fg: Color,
     pub mark: Color,
+    pub canvas_bg: Option<Color>,
     pub panel_bg: Option<Color>,
     pub panel_sel: Option<Color>,
     pub mode_view: Color,
@@ -55,6 +56,7 @@ impl UiTheme {
                 status_fg: Some(Color::Rgb(0xd8, 0xde, 0xe9)),
                 badge_fg: Color::Rgb(0x1c, 0x20, 0x28),
                 mark: Color::Rgb(0xd9, 0xb2, 0x6f),
+                canvas_bg: None,
                 panel_bg: Some(Color::Rgb(0x22, 0x26, 0x2f)),
                 panel_sel: Some(Color::Rgb(0x36, 0x3d, 0x4d)),
                 mode_view: Color::Rgb(0x7c, 0xa8, 0xb8),
@@ -84,6 +86,7 @@ impl UiTheme {
                 status_fg: Some(Color::Rgb(0xcd, 0xd6, 0xf4)),
                 badge_fg: Color::Rgb(0x11, 0x11, 0x1b),
                 mark: Color::Rgb(0xf9, 0xe2, 0xaf),
+                canvas_bg: Some(Color::Rgb(0x1e, 0x1e, 0x2e)),
                 panel_bg: Some(Color::Rgb(0x1e, 0x1e, 0x2e)),
                 panel_sel: Some(Color::Rgb(0x3b, 0x3d, 0x52)),
                 mode_view: Color::Rgb(0x89, 0xb4, 0xfa),
@@ -113,6 +116,7 @@ impl UiTheme {
                 status_fg: Some(Color::Rgb(0xc0, 0xca, 0xf5)),
                 badge_fg: Color::Rgb(0x15, 0x16, 0x1e),
                 mark: Color::Rgb(0xe0, 0xaf, 0x68),
+                canvas_bg: Some(Color::Rgb(0x1a, 0x1b, 0x26)),
                 panel_bg: Some(Color::Rgb(0x1a, 0x1b, 0x26)),
                 panel_sel: Some(Color::Rgb(0x33, 0x39, 0x52)),
                 mode_view: Color::Rgb(0x7a, 0xa2, 0xf7),
@@ -138,10 +142,11 @@ impl UiTheme {
                 error: Color::Rgb(0xfb, 0x49, 0x34),
                 warn: Color::Rgb(0x9e, 0xad, 0xbc),
                 muted: Color::Rgb(0x92, 0x83, 0x74),
-                status_bg: Some(Color::Rgb(0x32, 0x30, 0x2f)),
+                status_bg: Some(Color::Rgb(0x3c, 0x38, 0x36)),
                 status_fg: Some(Color::Rgb(0xeb, 0xdb, 0xb2)),
                 badge_fg: Color::Rgb(0x28, 0x28, 0x28),
                 mark: Color::Rgb(0xfa, 0xbd, 0x2f),
+                canvas_bg: Some(Color::Rgb(0x28, 0x28, 0x28)),
                 panel_bg: Some(Color::Rgb(0x28, 0x28, 0x28)),
                 panel_sel: Some(Color::Rgb(0x50, 0x49, 0x45)),
                 mode_view: Color::Rgb(0x83, 0xa5, 0x98),
@@ -171,6 +176,7 @@ impl UiTheme {
                 status_fg: Some(Color::Rgb(0xec, 0xef, 0xf4)),
                 badge_fg: Color::Rgb(0x2e, 0x34, 0x40),
                 mark: Color::Rgb(0xeb, 0xcb, 0x8b),
+                canvas_bg: Some(Color::Rgb(0x2e, 0x34, 0x40)),
                 panel_bg: Some(Color::Rgb(0x2e, 0x34, 0x40)),
                 panel_sel: Some(Color::Rgb(0x43, 0x4c, 0x5e)),
                 mode_view: Color::Rgb(0x88, 0xc0, 0xd0),
@@ -200,7 +206,8 @@ impl UiTheme {
                 status_fg: Some(Color::Rgb(0xe4, 0xe4, 0xe7)),
                 badge_fg: Color::Rgb(0x18, 0x18, 0x1b),
                 mark: Color::Rgb(0xf4, 0xf4, 0xf5),
-                panel_bg: Some(Color::Rgb(0x1c, 0x1c, 0x1e)),
+                canvas_bg: Some(Color::Rgb(0x12, 0x12, 0x14)),
+                panel_bg: Some(Color::Rgb(0x12, 0x12, 0x14)),
                 panel_sel: Some(Color::Rgb(0x38, 0x38, 0x3d)),
                 mode_view: Color::Rgb(0xd4, 0xd4, 0xd8),
                 mode_insert: Color::Rgb(0x86, 0xef, 0xac),
@@ -229,7 +236,8 @@ impl UiTheme {
                 status_fg: Some(Color::Rgb(0x18, 0x18, 0x1b)),
                 badge_fg: Color::Rgb(0xfa, 0xfa, 0xfa),
                 mark: Color::Rgb(0x27, 0x27, 0x2a),
-                panel_bg: Some(Color::Rgb(0xf4, 0xf4, 0xf5)),
+                canvas_bg: Some(Color::Rgb(0xff, 0xff, 0xff)),
+                panel_bg: Some(Color::Rgb(0xff, 0xff, 0xff)),
                 panel_sel: Some(Color::Rgb(0xd4, 0xd4, 0xd8)),
                 mode_view: Color::Rgb(0x3f, 0x3f, 0x46),
                 mode_insert: Color::Rgb(0x15, 0x80, 0x3d),
@@ -334,7 +342,8 @@ impl UiTheme {
             t.status_bg = Some(mix(target, 0.08));
             t.status_fg = Some(fg_col);
             t.badge_fg = Color::Rgb(bg.r, bg.g, bg.b);
-            t.panel_bg = Some(mix(target, 0.04));
+            t.canvas_bg = Some(Color::Rgb(bg.r, bg.g, bg.b));
+            t.panel_bg = Some(Color::Rgb(bg.r, bg.g, bg.b));
             t.panel_sel = Some(mix(target, if light { 0.14 } else { 0.16 }));
             t.mode_view = fn_col;
             t.mode_insert = str_col;

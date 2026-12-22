@@ -1076,7 +1076,11 @@ fn command_line_draws_as_a_titled_popup() {
     assert!(rows[top + 1].contains("› kernel ir") && rows[top + 4].contains("kernel python3"));
     let cell = &terminal.backend().buffer()
         [(rows[top + 5].find("kernel ir").unwrap() as u16, top as u16 + 5)];
-    assert!(cell.modifier.contains(Modifier::REVERSED), "{}", rows[top + 5]);
+    assert!(
+        cell.modifier.contains(Modifier::REVERSED) || cell.modifier.contains(Modifier::BOLD),
+        "{}",
+        rows[top + 5]
+    );
     // nothing completes: no box
     app.prompt.as_mut().unwrap().menu = Some(("nope".into(), 0));
     terminal.draw(|f| draw(f, &mut app)).unwrap();
@@ -1957,11 +1961,11 @@ fn notify_toast_renders_top_right_and_status_aligns_with_theme() {
     let status_row = &rows[19];
     assert!(!status_row.contains("kernel 'python3' ready"), "{status_row}");
     assert!(status_row.contains("cell 1/1") && status_row.contains("no kernel"), "{status_row}");
-    // Dracula derives a themed status background rather than default Reset, while toast keeps terminal bg.
+    // Dracula derives both status and toast panel backgrounds rather than default Reset.
     let buf = terminal.backend().buffer();
     assert!(matches!(buf[(10, 19)].bg, Color::Rgb(_, _, _)));
     let msg_x = rows[2].find("Messages").unwrap() as u16;
-    assert_eq!(buf[(msg_x, 2)].bg, Color::Reset);
+    assert!(matches!(buf[(msg_x, 2)].bg, Color::Rgb(_, _, _)));
 
     // Error messages classify as Error toast.
     app.message = Some("save failed: permission denied".into());
@@ -2137,11 +2141,41 @@ fn nvdash_and_project_tree_render_snapshots() {
     term.draw(|f| draw(f, &mut app)).unwrap();
     let tree_screen = buffer_rows(&term).join("\n");
     assert_eq!(app.view.tree_area.width, crate::ui::TREE_W);
-    assert!(tree_screen.contains("nb "), "{tree_screen}");
+    assert!(tree_screen.contains("󰠮"), "{tree_screen}");
     assert!(tree_screen.contains("demo.ipynb"), "{tree_screen}");
     assert!(tree_screen.contains("py "), "{tree_screen}");
     assert!(tree_screen.contains("helper.py"), "{tree_screen}");
     assert!(tree_screen.contains('│'), "{tree_screen}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bash_magic_highlight_and_style4_csv_filter_stats_md() {
+    let mut nb = crate::notebook::Notebook::new_empty();
+    nb.cells[0].source = "%%bash\necho \"hello\"".into();
+    let rendered = Rendered::build(&nb, None, std::path::PathBuf::new());
+    let lines = rendered.highlight_magic_cell(&nb.cells[0].source, rendered.cell_lang(&nb.cells[0]));
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].to_string(), "%%bash");
+    assert_eq!(lines[0].style.fg.or(lines[0].spans[0].style.fg), Some(Color::Cyan));
+
+    let csv_txt = "city,pop\nTokyo,14\nParis,2\nZurich,0.4\n";
+    let theme = UiTheme::from_preset(crate::config::UiThemePreset::Auto);
+    let table_lines: Vec<String> = super::csv::render_inline_table(csv_txt, false, &theme)
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    let joined = table_lines.join("\n");
+    assert!(joined.starts_with('╭') && joined.contains('├') && joined.contains('╌') && joined.contains('╰'), "{joined}");
+
+    let tbl = super::parse_csv(csv_txt, super::CsvDelimiter::Auto, true).unwrap();
+    assert!(super::matches_csv_filter(&tbl.headers, &tbl.rows[0], "pop>10 !Paris", false, 0));
+    assert!(!super::matches_csv_filter(&tbl.headers, &tbl.rows[1], "pop>10", false, 0));
+    assert!(super::matches_csv_filter(&tbl.headers, &tbl.rows[0], "col:Tokyo", false, 0));
+    assert!(super::matches_csv_filter(&tbl.headers, &tbl.rows[0], "city:", false, 0));
+    let stats = super::compute_column_stats(&tbl, 1);
+    assert!(stats.contains("pop: n=3") && stats.contains("min=0.400"), "{stats}");
+    let md = super::table_to_markdown(&tbl, 10);
+    assert!(md.contains("| city | pop |") && md.contains("| Tokyo | 14 |"), "{md}");
 }

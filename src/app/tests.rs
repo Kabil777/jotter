@@ -1221,8 +1221,14 @@ fn project_tree_scan_filter_and_file_ops() {
     // Hidden & gitignored entries excluded by default.
     assert_eq!(names(&app.tree), vec!["sub", "app.py"]);
 
-    // Toggle open + focus via Ctrl+n.
+    // Toggle open + focus via Ctrl+n, and toggle closed + open via <leader>e while focused.
     app.on_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+    assert!(app.tree.open && app.tree.focused);
+    app.on_key(key(' '));
+    app.on_key(key('e'));
+    assert!(!app.tree.open && !app.tree.focused);
+    app.on_key(key(' '));
+    app.on_key(key('e'));
     assert!(app.tree.open && app.tree.focused);
 
     // Expand `sub` via Enter, then collapse via `h`.
@@ -1247,16 +1253,50 @@ fn project_tree_scan_filter_and_file_ops() {
     app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
     assert!(app.tree.filter.is_empty());
 
-    // `a` creates file, `r` renames it, `d` + `y` deletes it.
+    // `a` creates file, `e` renames it, `d` + `y` deletes it.
     app.tree.selected = app.tree.entries.iter().position(|e| e.name == "app.py").unwrap();
     app.tree_create("notes.sql");
     assert!(dir.join("notes.sql").is_file());
+    app.on_key(key('e'));
+    assert!(matches!(app.prompt.as_ref().map(|p| p.kind), Some(PromptKind::TreeRename)));
+    app.prompt = None;
     app.tree_rename("queries.sql");
     assert!(dir.join("queries.sql").is_file());
+
+    // `y` + `p` copies a file (non-colliding in same dir) and releases lock; `x` + `p` moves it to `sub`.
+    app.tree.selected = app.tree.entries.iter().position(|e| e.name == "queries.sql").unwrap();
+    app.on_key(key('y'));
+    assert!(app.tree.clipboard.is_some());
+    app.on_key(key('p'));
+    assert!(app.tree.clipboard.is_none());
+    assert!(dir.join("queries_copy.sql").is_file());
+    app.tree.selected = app.tree.entries.iter().position(|e| e.name == "queries_copy.sql").unwrap();
+    app.on_key(key('x'));
+    assert!(app.tree.clipboard.is_some());
+    app.tree.selected = app.tree.entries.iter().position(|e| e.name == "sub").unwrap();
+    app.on_key(key('p'));
+    assert!(app.tree.clipboard.is_none());
+    assert!(!dir.join("queries_copy.sql").exists());
+    assert!(dir.join("sub/queries_copy.sql").is_file());
+
+    app.tree.selected = app.tree.entries.iter().position(|e| e.name == "queries.sql").unwrap();
     app.on_key(key('d'));
     assert!(matches!(app.confirm, Some(Confirm::DeletePath(_))));
     app.on_key(key('y'));
     assert!(!dir.join("queries.sql").exists());
+
+    // Creating `.ipynb` writes a valid empty notebook that opens cleanly.
+    app.tree_create("fresh.ipynb");
+    assert!(dir.join("fresh.ipynb").is_file());
+    app.activate_tree_selected();
+    assert_eq!(app.path, dir.join("fresh.ipynb"));
+
+    // Plain `.py` opens in pager preview, not as a notebook.
+    app.tree.selected = app.tree.entries.iter().position(|e| e.name == "app.py").unwrap();
+    app.activate_tree_selected();
+    assert!(matches!(app.overlay, Some(Overlay::Pager(_))));
+    assert_eq!(app.path, dir.join("fresh.ipynb"));
+    app.overlay = None;
 
     // Opening inner.ipynb when dirty prompts Confirm::OpenUnsaved.
     app.dirty = true;
@@ -1267,4 +1307,40 @@ fn project_tree_scan_filter_and_file_ops() {
     assert!(!app.dirty);
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn output_view_grep_case_freeze_stats_and_markdown_copy() {
+    let mut app = one_cell_app("ov-enh");
+    app.notebook.cells[0].push_output(serde_json::json!({
+        "output_type": "display_data",
+        "data": {
+            "text/csv": "city,pop\nTokyo,14\nParis,2\n",
+            "text/plain": "Tokyo 14\nParis 2\ntokyo 1\n"
+        },
+        "metadata": {}
+    }));
+    app.rendered.rebuild_cell(0, &app.notebook.cells[0]);
+    app.on_key(key('O'));
+    app.on_key(key('v'));
+    assert!(matches!(app.overlay, Some(Overlay::OutputView(_))));
+
+    // CSV mode: f toggles freeze, S toggles stats, c copies markdown.
+    app.on_key(key('f'));
+    app.on_key(key('S'));
+    let Action::Copy(md) = app.on_key(key('c')) else {
+        panic!("expected Action::Copy for markdown table");
+    };
+    assert!(md.contains("| city | pop |"));
+    if let Some(Overlay::OutputView(v)) = &app.overlay {
+        assert!(v.csv_freeze && v.csv_stats);
+    }
+
+    // Switch to plain text: F toggles grep_only, C toggles case_sensitive.
+    app.on_key(key('m'));
+    app.on_key(key('F'));
+    app.on_key(key('C'));
+    if let Some(Overlay::OutputView(v)) = &app.overlay {
+        assert!(v.grep_only && v.case_sensitive);
+    }
 }

@@ -232,6 +232,14 @@ pub struct OutputView {
     pub csv_row: usize,
     pub csv_sort_col: Option<usize>,
     pub csv_sort_order: crate::ui::SortOrder,
+    /// Pin column 0 on the left when horizontally scrolling (`f`).
+    pub csv_freeze: bool,
+    /// Show summary stats for the focused column (`S`).
+    pub csv_stats: bool,
+    /// Filter non-CSV output to only matching lines (`F`).
+    pub grep_only: bool,
+    /// Case-sensitive `/` filter (`C`).
+    pub case_sensitive: bool,
     /// Ephemeral status note shown in the title bar.
     pub note: Option<String>,
 }
@@ -255,6 +263,10 @@ impl Default for OutputView {
             csv_row: 0,
             csv_sort_col: None,
             csv_sort_order: crate::ui::SortOrder::None,
+            csv_freeze: false,
+            csv_stats: false,
+            grep_only: false,
+            case_sensitive: false,
             note: None,
         }
     }

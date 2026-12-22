@@ -13,9 +13,23 @@ use ratatui::{
     widgets::Paragraph,
 };
 
+use unicode_width::UnicodeWidthStr;
+
 use super::theme::UiTheme;
 
 pub const TREE_W: u16 = 30;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TreeClipOp {
+    Copy,
+    Cut,
+}
+
+#[derive(Clone, Debug)]
+pub struct TreeClipboard {
+    pub path: PathBuf,
+    pub op: TreeClipOp,
+}
 
 #[derive(Clone, Debug)]
 pub struct TreeNode {
@@ -38,6 +52,7 @@ pub struct ProjectTree {
     pub respect_gitignore: bool,
     pub filter: String,
     pub typing_filter: bool,
+    pub clipboard: Option<TreeClipboard>,
 }
 
 impl ProjectTree {
@@ -56,6 +71,7 @@ impl ProjectTree {
             respect_gitignore: true,
             filter: String::new(),
             typing_filter: false,
+            clipboard: None,
         };
         tree.refresh();
         tree
@@ -193,7 +209,7 @@ fn file_badge(name: &str, is_dir: bool, is_expanded: bool, theme: &UiTheme) -> (
     }
     let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("");
     match ext {
-        "ipynb" => ("nb ", Style::new().fg(theme.code).add_modifier(Modifier::BOLD)),
+        "ipynb" => ("󰠮 ", Style::new().fg(theme.code).add_modifier(Modifier::BOLD)),
         "py" => ("py ", Style::new().fg(theme.markdown)),
         "sql" => ("sq ", Style::new().fg(theme.accent)),
         "csv" | "tsv" => ("cs ", Style::new().fg(theme.raw)),
@@ -289,24 +305,34 @@ pub(super) fn draw_tree(
         let is_active = active_abs.as_ref().is_some_and(|a| {
             std::path::absolute(&node.path).is_ok_and(|p| p == *a)
         });
+        let clip_op = tree.clipboard.as_ref().filter(|c| c.path == node.path).map(|c| &c.op);
         let indent = "  ".repeat(node.depth.min(6));
         let (badge, badge_st) = file_badge(&node.name, node.is_dir, node.is_expanded, theme);
         let mark = if is_active { "● " } else { "" };
-        let used_prefix = 1 + indent.len() + badge.chars().count() + mark.chars().count();
+        let used_prefix = 1 + indent.len() + badge.width() + mark.width();
         let avail_name = inner_w.saturating_sub(used_prefix);
         let mut name_str: String = node.name.chars().take(avail_name).collect();
         if node.name.chars().count() > avail_name && avail_name > 1 {
             name_str.pop();
             name_str.push('…');
         }
-        let pad = inner_w.saturating_sub(used_prefix + name_str.chars().count());
-        let name_st = if node.is_dir {
+        let pad = inner_w.saturating_sub(used_prefix + name_str.width());
+        let mut name_st = if node.is_dir {
             Style::new().fg(theme.accent).add_modifier(Modifier::BOLD)
         } else if is_active {
             Style::new().fg(theme.kernel_idle).add_modifier(Modifier::BOLD)
         } else {
             Style::default()
         };
+        match clip_op {
+            Some(TreeClipOp::Copy) => {
+                name_st = name_st.fg(theme.kernel_idle).add_modifier(Modifier::UNDERLINED);
+            }
+            Some(TreeClipOp::Cut) => {
+                name_st = name_st.fg(theme.kernel_busy).add_modifier(Modifier::UNDERLINED);
+            }
+            None => {}
+        }
         let mut row_spans = vec![
             Span::raw(format!(" {indent}")),
             Span::styled(badge, badge_st),
@@ -328,7 +354,7 @@ pub(super) fn draw_tree(
         lines.push(Line::from(row_spans));
     }
 
-    let hint = " H hid · I ign · a/r/d · /";
+    let hint = " H hid · I ign · a/e/d · y/x/p";
     let h_clip: String = hint.chars().take(inner_w).collect();
     let h_pad = inner_w.saturating_sub(h_clip.chars().count());
     lines.push(Line::from(vec![
@@ -336,5 +362,9 @@ pub(super) fn draw_tree(
         Span::styled("│", border_st),
     ]));
 
-    frame.render_widget(Paragraph::new(lines), area);
+    let mut p = Paragraph::new(lines);
+    if let Some(bg) = theme.panel_bg {
+        p = p.style(Style::new().bg(bg));
+    }
+    frame.render_widget(p, area);
 }

@@ -1001,7 +1001,7 @@ pub struct DbSchema {
 
 /// Whether `query` is a DDL/connection-mutating statement that invalidates `DbSchema`.
 pub fn is_ddl_query(query: &str) -> bool {
-    let first = query.trim_start().split_whitespace().next().unwrap_or("");
+    let first = query.split_whitespace().next().unwrap_or("");
     matches!(
         first.to_ascii_uppercase().as_str(),
         "CREATE" | "DROP" | "ALTER" | "ATTACH" | "DETACH" | "USE"
