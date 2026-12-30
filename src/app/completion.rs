@@ -571,9 +571,12 @@ impl App {
         }
         self.pending_inspect = None;
         match text {
-            Some(text) if !text.trim().is_empty() => {
-                self.overlay = Some(Overlay::Pager(Pager { title: "docs".into(), text, top: 0 }))
-            }
+            Some(text) if !text.trim().is_empty() => self.overlay = Some(Overlay::Pager(Pager {
+                title: "docs".into(),
+                text,
+                top: 0,
+                preview: false,
+            })),
             _ => {
                 self.message = Some(
                     "no documentation found — the kernel only knows names from cells that ran"

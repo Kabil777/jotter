@@ -21,17 +21,21 @@ use crate::{
 
 mod block;
 mod cache;
+mod dashboard;
 mod markdown;
 mod overlays;
 mod prepare;
 mod theme;
+mod tree;
 #[cfg(test)]
 mod tests;
 
 use block::{Wrapped, wrap_lines};
 pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit, tmux_wrap};
 pub use cache::{Rendered, is_latex_raw, notebook_language};
+pub use dashboard::{DASH_ACTIONS, DashboardState};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
+pub use tree::{ProjectTree, TREE_W, TreeClipOp, TreeClipboard};
 use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_pager,
     draw_signature, draw_stdin,
@@ -193,6 +197,7 @@ struct FrameLayout {
     status: Rect,
     /// The marks sidebar, when there are marks and room for it.
     side: Option<Rect>,
+    tree: Option<Rect>,
     marks: Vec<(usize, char)>,
     /// Each cell's first line and height, in lines of the whole notebook.
     starts: Vec<usize>,
@@ -232,6 +237,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
     let lay = layout(app, frame.area());
     app.view.hit = paint_cells(frame, app, &lay);
+    if let Some(tree_rect) = lay.tree {
+        tree::draw_tree(frame, tree_rect, &mut app.tree, &app.path, &app.rendered.ui_theme);
+    }
     let cursor_at = paint_cursor(frame, app, &lay);
     paint_status(frame, app, lay.status);
     paint_overlays(frame, app, &lay, cursor_at);
@@ -243,6 +251,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 /// heights. All of a frame's changes to the view state happen here.
 fn layout(app: &mut App, area: Rect) -> FrameLayout {
     let [body, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(area);
+    let (body, tree) = if app.tree.open && body.width >= TREE_W + 24 {
+        let [t, b] = Layout::horizontal([Constraint::Length(TREE_W), Constraint::Min(0)]).areas(body);
+        (b, Some(t))
+    } else {
+        (body, None)
+    };
+    app.view.tree_area = tree.unwrap_or_default();
     // marks sidebar on the right, when there are marks and room for it
     let marks = mark_entries(app);
     let (body, side) = if !marks.is_empty() && body.width >= 80 {
@@ -294,6 +309,7 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
         body,
         status,
         side,
+        tree,
         marks,
         starts: Vec::new(),
         heights: Vec::new(),
@@ -392,8 +408,18 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
 
 /// The visible rows and their images; returns what each row belongs to
 /// (mouse hits).
-fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::app::Hit> {
+fn paint_cells(frame: &mut Frame, app: &mut App, lay: &FrameLayout) -> Vec<crate::app::Hit> {
     use crate::app::{Hit, HitKind};
+    if app.dashboard.active {
+        dashboard::draw_dashboard(
+            frame,
+            lay.body,
+            &mut app.dashboard,
+            &app.exec.kernel_name,
+            &app.rendered.ui_theme,
+        );
+        return Vec::new();
+    }
     let body = lay.body;
     let height = body.height as usize;
     let marked = app.sel_range(); // selected cell, or the whole `V` selection
@@ -574,6 +600,8 @@ fn paint_status(frame: &mut Frame, app: &App, status: Rect) {
         crate::app::PromptKind::Search => Some(format!("/{}▏", p.buf)),
         crate::app::PromptKind::SaveAs => Some(format!("save as: {}▏", p.buf)),
         crate::app::PromptKind::Command => None,
+        crate::app::PromptKind::TreeNew => Some(format!("new file/dir/: {}▏", p.buf)),
+        crate::app::PromptKind::TreeRename => Some(format!("rename: {}▏", p.buf)),
     });
     let tail = if let Some(p) = prompt {
         p

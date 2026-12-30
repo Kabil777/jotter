@@ -153,6 +153,12 @@ impl App {
             }
             return Action::None;
         }
+        if self.tree.open && self.tree.focused {
+            return self.on_key_tree(key);
+        }
+        if self.dashboard.active {
+            return self.on_key_dashboard(key);
+        }
         self.on_key_notebook(key)
     }
 
@@ -206,6 +212,27 @@ impl App {
                     )
                 }
             },
+            Confirm::OpenUnsaved(path) => {
+                if let KeyCode::Char('d') = k {
+                    self.open_path(path, true);
+                }
+            }
+            Confirm::DeletePath(path) => {
+                if let KeyCode::Char('y' | 'd') = k {
+                    let res = if path.is_dir() {
+                        std::fs::remove_dir(&path)
+                    } else {
+                        std::fs::remove_file(&path)
+                    };
+                    match res {
+                        Ok(()) => {
+                            self.tree.refresh();
+                            self.message = Some(format!("deleted {}", path.display()));
+                        }
+                        Err(e) => self.message = Some(format!("delete failed: {e}")),
+                    }
+                }
+            }
         }
     }
 
@@ -270,6 +297,14 @@ impl App {
                         self.prompt = None;
                         self.ex_command(&buf);
                     }
+                    PromptKind::TreeNew => {
+                        self.prompt = None;
+                        self.tree_create(&buf);
+                    }
+                    PromptKind::TreeRename => {
+                        self.prompt = None;
+                        self.tree_rename(&buf);
+                    }
                 }
             }
             _ => {}
@@ -325,6 +360,12 @@ impl App {
             ("delm" | "delmarks", letters) if !letters.is_empty() => {
                 self.marks.retain(|c, _| !letters.contains(*c));
             }
+            ("dash", "") => {
+                self.dashboard.active = true;
+                self.dashboard.selected = 0;
+                self.dashboard.recent = crate::app::persist::load_recent_notebooks();
+            }
+            ("tree", "") => self.toggle_tree(),
             ("q" | "q!", "") if editing => self.leave_editor(force),
             ("q", "") => self.quit(),
             ("q!" | "qa!", "") => self.discard_quit(),
@@ -585,7 +626,14 @@ impl App {
                 KeyCode::Char('i') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     self.step_jump(1)
                 }
+                KeyCode::Tab if self.tree.open => self.tree.focused = true,
                 KeyCode::Tab => self.step_jump(1),
+                KeyCode::Char('h') if key.modifiers.contains(KeyModifiers::CONTROL) && self.tree.open => {
+                    self.tree.focused = true;
+                }
+                KeyCode::Char('n') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.toggle_tree();
+                }
                 KeyCode::Char('d') => self.pending = Some('d'),
                 KeyCode::Char('y') => self.pending = Some('y'),
                 KeyCode::Char('/') => {
@@ -691,4 +739,391 @@ impl App {
         }
         Action::None
     }
+
+    fn on_key_dashboard(&mut self, key: KeyEvent) -> Action {
+        let total = self.dashboard.total_items();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down if total > 0 => {
+                self.dashboard.selected = (self.dashboard.selected + 1) % total;
+            }
+            KeyCode::Char('k') | KeyCode::Up if total > 0 => {
+                self.dashboard.selected = (self.dashboard.selected + total - 1) % total;
+            }
+            KeyCode::Char('n') if ctrl => {
+                self.toggle_tree();
+            }
+            KeyCode::Char('n') | KeyCode::Esc => {
+                self.dashboard.active = false;
+            }
+            KeyCode::Char('?') => self.overlay = Some(Overlay::Help(Help::default())),
+            KeyCode::Char('q') => self.quit(),
+            KeyCode::Tab if self.tree.open => self.tree.focused = true,
+            KeyCode::Char('e') if !ctrl => {
+                self.toggle_tree();
+            }
+            KeyCode::Char(':') => {
+                self.prompt = Some(Prompt::new(PromptKind::Command, String::new()));
+            }
+            KeyCode::Char(c @ '1'..='9') if !ctrl => {
+                let idx = (c as usize) - ('1' as usize);
+                if let Some(p) = self.dashboard.recent.get(idx).cloned() {
+                    self.open_path(p, false);
+                }
+            }
+            KeyCode::Enter => {
+                let sel = self.dashboard.selected;
+                let n_actions = crate::ui::DASH_ACTIONS.len();
+                if sel == 0 {
+                    self.dashboard.active = false;
+                } else if sel == 1 {
+                    self.toggle_tree();
+                } else if sel == 2 {
+                    self.overlay = Some(Overlay::Help(Help::default()));
+                } else if sel == 3 {
+                    self.quit();
+                } else if let Some(p) = self.dashboard.recent.get(sel - n_actions).cloned() {
+                    self.open_path(p, false);
+                }
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub(super) fn toggle_tree(&mut self) {
+        self.tree.open = !self.tree.open;
+        self.tree.focused = self.tree.open;
+        if self.tree.open {
+            self.tree.refresh();
+        }
+    }
+
+    fn on_key_tree(&mut self, key: KeyEvent) -> Action {
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.tree.typing_filter {
+            match key.code {
+                KeyCode::Esc => {
+                    self.tree.typing_filter = false;
+                    self.tree.filter.clear();
+                    self.tree.refresh();
+                }
+                KeyCode::Enter => {
+                    self.tree.typing_filter = false;
+                }
+                KeyCode::Backspace => {
+                    self.tree.filter.pop();
+                    self.tree.refresh();
+                }
+                KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                    self.tree.filter.push(c);
+                    self.tree.refresh();
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
+        match key.code {
+            KeyCode::Char('n') if ctrl => self.toggle_tree(),
+            KeyCode::Char('l') if ctrl => self.tree.focused = false,
+            KeyCode::Tab => self.tree.focused = false,
+            KeyCode::Esc => {
+                if !self.tree.filter.is_empty() {
+                    self.tree.filter.clear();
+                    self.tree.refresh();
+                } else {
+                    self.tree.focused = false;
+                }
+            }
+            KeyCode::Char('q') => {
+                self.tree.open = false;
+                self.tree.focused = false;
+            }
+            KeyCode::Char('j') | KeyCode::Down if !self.tree.entries.is_empty() => {
+                self.tree.selected = (self.tree.selected + 1).min(self.tree.entries.len() - 1);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.tree.selected = self.tree.selected.saturating_sub(1);
+            }
+            KeyCode::Char('g') | KeyCode::Home => self.tree.selected = 0,
+            KeyCode::Char('G') | KeyCode::End => {
+                self.tree.selected = self.tree.entries.len().saturating_sub(1);
+            }
+            KeyCode::Enter => self.activate_tree_selected(),
+            KeyCode::Char('l') | KeyCode::Right | KeyCode::Char(' ') => {
+                if self.tree.selected_node().is_some_and(|n| n.is_dir) {
+                    self.tree.toggle_dir(self.tree.selected);
+                } else if key.code != KeyCode::Char(' ') {
+                    self.activate_tree_selected();
+                }
+            }
+            KeyCode::Char('h') | KeyCode::Left => self.tree.collapse_or_parent(),
+            KeyCode::Char('H') => {
+                self.tree.show_hidden = !self.tree.show_hidden;
+                self.tree.refresh();
+            }
+            KeyCode::Char('I') => {
+                self.tree.respect_gitignore = !self.tree.respect_gitignore;
+                self.tree.refresh();
+            }
+            KeyCode::Char('R') => {
+                self.tree.refresh();
+                self.message = Some("tree refreshed".into());
+            }
+            KeyCode::Char('/') => {
+                self.tree.typing_filter = true;
+            }
+            KeyCode::Char('a') => {
+                self.prompt = Some(Prompt::new(PromptKind::TreeNew, String::new()));
+            }
+            KeyCode::Char('r') | KeyCode::Char('e') => {
+                if let Some(name) = self.tree.selected_node().map(|n| n.name.clone()) {
+                    self.prompt = Some(Prompt::new(PromptKind::TreeRename, name));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(path) = self.tree.selected_node().map(|n| n.path.clone()) {
+                    self.confirm = Some(Confirm::DeletePath(path));
+                }
+            }
+            KeyCode::Char('y') => {
+                if let Some((path, name)) =
+                    self.tree.selected_node().map(|n| (n.path.clone(), n.name.clone()))
+                {
+                    self.tree.clipboard =
+                        Some(crate::ui::TreeClipboard { path, op: crate::ui::TreeClipOp::Copy });
+                    self.message = Some(format!("yanked {name}"));
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some((path, name)) =
+                    self.tree.selected_node().map(|n| (n.path.clone(), n.name.clone()))
+                {
+                    self.tree.clipboard =
+                        Some(crate::ui::TreeClipboard { path, op: crate::ui::TreeClipOp::Cut });
+                    self.message = Some(format!("cut {name}"));
+                }
+            }
+            KeyCode::Char('p') => self.tree_paste(),
+            KeyCode::Char('Y') => {
+                if let Some(path) = self.tree.selected_node().map(|n| n.path.display().to_string())
+                {
+                    self.message = Some(format!("copied path {path}"));
+                    return Action::Copy(path);
+                }
+            }
+            KeyCode::Char(':') => {
+                self.prompt = Some(Prompt::new(PromptKind::Command, String::new()));
+            }
+            KeyCode::Char('?') => {
+                self.overlay = Some(Overlay::Help(Help::default()));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    pub(super) fn activate_tree_selected(&mut self) {
+        let Some(node) = self.tree.selected_node().cloned() else { return };
+        if node.is_dir {
+            self.tree.toggle_dir(self.tree.selected);
+            return;
+        }
+        let ext = node.path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext == "ipynb" || (ext == "py" && is_percent_notebook(&node.path)) {
+            self.open_path(node.path, false);
+            return;
+        }
+        const MAX_PREVIEW: usize = 256 * 1024;
+        match std::fs::read(&node.path) {
+            Ok(bytes) if bytes.len() > MAX_PREVIEW => {
+                self.message = Some(format!("{} is too large to preview", node.name));
+            }
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(text) => {
+                    self.overlay = Some(Overlay::Pager(Pager {
+                        title: node.name,
+                        text,
+                        top: 0,
+                        preview: true,
+                    }));
+                }
+                Err(_) => self.message = Some(format!("{} is not UTF-8 text", node.name)),
+            },
+            Err(e) => self.message = Some(format!("open failed: {e}")),
+        }
+    }
+
+    pub(super) fn tree_create(&mut self, raw: &str) {
+        let rel = raw.trim();
+        if rel.is_empty() {
+            return;
+        }
+        let base = match self.tree.selected_node() {
+            Some(n) if n.is_dir => n.path.clone(),
+            Some(n) => n.path.parent().map(PathBuf::from).unwrap_or_else(|| self.tree.root.clone()),
+            None => self.tree.root.clone(),
+        };
+        let is_dir = rel.ends_with('/') || rel.ends_with(std::path::MAIN_SEPARATOR);
+        let clean = rel.trim_end_matches(['/', '\\']);
+        let target = base.join(clean);
+        if target.exists() {
+            self.message = Some(format!("{clean} already exists"));
+            return;
+        }
+        let res: anyhow::Result<()> = if is_dir {
+            std::fs::create_dir_all(&target).map_err(Into::into)
+        } else {
+            if let Some(p) = target.parent() {
+                let _ = std::fs::create_dir_all(p);
+            }
+            if target.extension().and_then(|e| e.to_str()) == Some("ipynb") {
+                crate::notebook::Notebook::new_empty().save(&target)
+            } else {
+                std::fs::File::create(&target).map(|_| ()).map_err(Into::into)
+            }
+        };
+        match res {
+            Ok(()) => {
+                self.tree.expanded.insert(base);
+                self.tree.refresh();
+                if let Some(idx) = self.tree.entries.iter().position(|e| e.path == target) {
+                    self.tree.selected = idx;
+                }
+                self.message = Some(format!("created {clean}"));
+            }
+            Err(e) => self.message = Some(format!("create failed: {e}")),
+        }
+    }
+
+    pub(super) fn tree_rename(&mut self, raw: &str) {
+        let new_name = raw.trim();
+        if new_name.is_empty() {
+            return;
+        }
+        let Some(node) = self.tree.selected_node().cloned() else { return };
+        let Some(parent) = node.path.parent() else { return };
+        let target = parent.join(new_name);
+        match std::fs::rename(&node.path, &target) {
+            Ok(()) => {
+                self.tree.refresh();
+                if let Some(idx) = self.tree.entries.iter().position(|e| e.path == target) {
+                    self.tree.selected = idx;
+                }
+                self.message = Some(format!("renamed to {new_name}"));
+            }
+            Err(e) => self.message = Some(format!("rename failed: {e}")),
+        }
+    }
+
+    pub(super) fn tree_paste(&mut self) {
+        let Some(clip) = self.tree.clipboard.clone() else {
+            self.message = Some("nothing yanked or cut".into());
+            return;
+        };
+        if !clip.path.exists() {
+            self.tree.clipboard = None;
+            self.message = Some("source no longer exists".into());
+            return;
+        }
+        let Some(file_name) = clip.path.file_name().map(std::ffi::OsStr::to_os_string) else {
+            return;
+        };
+        let target_dir = match self.tree.selected_node() {
+            Some(n) if n.is_dir => n.path.clone(),
+            Some(n) => n.path.parent().map(PathBuf::from).unwrap_or_else(|| self.tree.root.clone()),
+            None => self.tree.root.clone(),
+        };
+        if clip.path.is_dir() && target_dir.starts_with(&clip.path) {
+            self.message = Some("cannot paste a folder into itself".into());
+            return;
+        }
+        let dest = match clip.op {
+            crate::ui::TreeClipOp::Cut => {
+                let d = target_dir.join(&file_name);
+                if d == clip.path {
+                    self.tree.clipboard = None;
+                    self.message = Some("already in target folder".into());
+                    return;
+                }
+                if d.exists() {
+                    self.message = Some(format!("{} already exists", file_name.to_string_lossy()));
+                    return;
+                }
+                d
+            }
+            crate::ui::TreeClipOp::Copy => unique_copy_dest(&target_dir, &file_name),
+        };
+
+        let res = match clip.op {
+            crate::ui::TreeClipOp::Cut => std::fs::rename(&clip.path, &dest),
+            crate::ui::TreeClipOp::Copy => {
+                if clip.path.is_dir() {
+                    copy_dir_all(&clip.path, &dest)
+                } else {
+                    std::fs::copy(&clip.path, &dest).map(|_| ())
+                }
+            }
+        };
+        match res {
+            Ok(()) => {
+                self.tree.clipboard = None;
+                self.tree.expanded.insert(target_dir);
+                self.tree.refresh();
+                if let Some(idx) = self.tree.entries.iter().position(|e| e.path == dest) {
+                    self.tree.selected = idx;
+                }
+                let verb = if clip.op == crate::ui::TreeClipOp::Cut { "moved" } else { "copied" };
+                let name = dest.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
+                self.message = Some(format!("{verb} {name}"));
+            }
+            Err(e) => self.message = Some(format!("paste failed: {e}")),
+        }
+    }
+}
+
+fn is_percent_notebook(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path).is_ok_and(|s| {
+        s.lines().any(|l| {
+            let t = l.trim_start();
+            t == "# %%" || t.starts_with("# %% ") || t.starts_with("#%%")
+        })
+    })
+}
+
+fn unique_copy_dest(dir: &std::path::Path, file_name: &std::ffi::OsStr) -> PathBuf {
+    let candidate = dir.join(file_name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = std::path::Path::new(file_name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("copy");
+    let ext = p.extension().and_then(|e| e.to_str());
+    for n in 1..1000 {
+        let suffix = if n == 1 { "_copy".to_string() } else { format!("_copy{n}") };
+        let name = match ext {
+            Some(e) => format!("{stem}{suffix}.{e}"),
+            None => format!("{stem}{suffix}"),
+        };
+        let next = dir.join(name);
+        if !next.exists() {
+            return next;
+        }
+    }
+    candidate
+}
+
+fn copy_dir_all(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_all(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }

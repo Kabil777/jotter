@@ -95,6 +95,10 @@ pub enum Confirm {
     Restart,
     /// An autosave differs from the file (crashed session?): restore it?
     Recover(Box<Notebook>, String),
+    /// Opening another notebook while current has unsaved changes.
+    OpenUnsaved(PathBuf),
+    /// Deleting a file or empty directory from the project tree.
+    DeletePath(PathBuf),
 }
 
 impl Confirm {
@@ -110,6 +114,12 @@ impl Confirm {
             Confirm::Recover(_, summary) => {
                 format!("{summary} — r: restore · d: delete · else keep")
             }
+            Confirm::OpenUnsaved(p) => {
+                format!("unsaved changes — d: discard & open {} · else cancel", p.display())
+            }
+            Confirm::DeletePath(p) => {
+                format!("delete {}? y: delete · else cancel", p.display())
+            }
         }
     }
 }
@@ -120,6 +130,8 @@ pub enum PromptKind {
     SaveAs,
     /// `:` command line (vim ex commands, see `App::ex_command`).
     Command,
+    TreeNew,
+    TreeRename,
 }
 
 /// Screen position for the selected cell (vim's zt / zz / zb).
@@ -136,6 +148,8 @@ pub struct Pager {
     pub text: String,
     /// First visible line; clamped by the draw.
     pub top: usize,
+    /// Fixed-size popup for file previews (false = shrink-wrap docs).
+    pub preview: bool,
 }
 
 /// `?`: the key reference, scrollable and filterable.
@@ -261,7 +275,7 @@ pub struct Exec {
     pub kernel_busy: bool,
     /// In-flight executions: msg_id -> cell index (remapped on cell ops).
     pub running: HashMap<String, usize>,
-    kernel_name: String,
+    pub kernel_name: String,
     /// Names of the installed kernels, as of the last launch.
     pub installed: Vec<String>,
     events_tx: mpsc::UnboundedSender<Event>,
@@ -297,6 +311,8 @@ pub struct View {
     pub hit: Vec<Hit>,
     /// Notebook body area of the last draw.
     pub body: Rect,
+    /// Project tree sidebar area of the last draw.
+    pub tree_area: Rect,
     /// View was wheel-scrolled: draw must not snap back to the selection.
     pub manual_scroll: bool,
     /// `zz`/`zt`/`zb`: where the next draw puts the selected cell.
@@ -377,6 +393,8 @@ pub struct App {
     count: Option<usize>,
     /// Last status message sent to the log (ui::draw logs each one once).
     pub logged_status: Option<String>,
+    pub dashboard: crate::ui::DashboardState,
+    pub tree: crate::ui::ProjectTree,
 }
 
 /// Jump list depth (vim's is 100).
@@ -389,7 +407,17 @@ impl App {
         events_tx: mpsc::UnboundedSender<Event>,
     ) -> Result<Self> {
         let is_new = !path.exists();
+        let is_scratch = path.as_os_str().is_empty();
         let notebook = if is_new { Notebook::new_empty() } else { Notebook::open(&path)? };
+        if !is_new && !is_scratch {
+            persist::record_recent_notebook(&path);
+        }
+        let tree_root = if is_scratch {
+            std::env::current_dir().unwrap_or_default()
+        } else {
+            let p = std::path::absolute(&path).unwrap_or_else(|_| path.clone());
+            p.parent().map(PathBuf::from).unwrap_or_default()
+        };
         // looked up once, here, not on every cell entry
         let use_nvim = crate::config::get().editor.wants_nvim(std::env::var_os("PATH").as_deref());
         let kernel_name = kernel_override
@@ -460,6 +488,12 @@ impl App {
             redo_stack: Vec::new(),
             count: None,
             logged_status: None,
+            dashboard: crate::ui::DashboardState {
+                active: is_new && is_scratch && !cfg!(test),
+                selected: 0,
+                recent: persist::load_recent_notebooks(),
+            },
+            tree: crate::ui::ProjectTree::new(tree_root),
         };
         app.disk_mtime = mtime(&app.path);
         if is_new && !app.is_scratch() {

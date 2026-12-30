@@ -477,12 +477,18 @@ pub(super) fn docs_layout(text: Text<'static>) -> Text<'static> {
 pub(super) fn draw_pager(frame: &mut Frame, pager: &mut crate::app::Pager) {
     const SCROLL_HINT: &str = "j/k PgUp/PgDn g/G scroll · any other key closes";
     let area = frame.area();
-    // the widest panel, less borders + padding
-    let max = (area.width.saturating_sub(4).min(110) as usize).saturating_sub(4);
+    let (panel_w, max_rows) = if pager.preview {
+        let w = (area.width * 4 / 5).clamp(40, 100).min(area.width.saturating_sub(4));
+        let h = (area.height * 3 / 4).clamp(16, 36).min(area.height.saturating_sub(2));
+        (w, h.saturating_sub(2) as usize)
+    } else {
+        (area.width.saturating_sub(4).min(110), area.height.saturating_sub(2) as usize)
+    };
+    let max = (panel_w as usize).saturating_sub(4);
     let text = pager.text.into_text().unwrap_or_else(|_| Text::raw(pager.text.clone()));
     let lines = wrap_lines(&docs_layout(text).lines, max as u16).rows;
     let total = lines.len();
-    let rows = total.min(area.height.saturating_sub(2) as usize);
+    let rows = total.min(max_rows);
     pager.top = pager.top.min(total - rows);
     let (title, hint) = if total > rows {
         let (from, to) = (pager.top + 1, pager.top + rows);
@@ -490,10 +496,13 @@ pub(super) fn draw_pager(frame: &mut Frame, pager: &mut crate::app::Pager) {
     } else {
         (pager.title.clone(), "any key closes")
     };
-    // the frame's own labels must fit too
-    let content = lines.iter().map(Line::width).max().unwrap_or(0);
-    let labels = title.chars().count().max(hint.chars().count());
-    let panel = overlay_rect(area, (content.max(labels).min(max) + 4) as u16, rows as u16 + 2);
+    let panel = if pager.preview {
+        centered(area, panel_w, max_rows as u16 + 2)
+    } else {
+        let content = lines.iter().map(Line::width).max().unwrap_or(0);
+        let labels = title.chars().count().max(hint.chars().count());
+        overlay_rect(area, (content.max(labels).min(max) + 4) as u16, rows as u16 + 2)
+    };
     let inner = modal(frame, panel, &title, hint);
     let lines: Vec<Line> = lines.into_iter().skip(pager.top).take(rows).collect();
     frame.render_widget(Paragraph::new(lines), inner);

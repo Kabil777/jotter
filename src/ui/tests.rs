@@ -728,7 +728,8 @@ fn long_markdown_wraps_instead_of_clipping() {
 fn docs_pager_is_only_as_large_as_its_content() {
     let draw = |text: &str, top: usize| {
         let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
-        let mut pager = crate::app::Pager { title: "docs".into(), text: text.into(), top };
+        let mut pager =
+            crate::app::Pager { title: "docs".into(), text: text.into(), top, preview: false };
         t.draw(|f| draw_pager(f, &mut pager)).unwrap();
         (buffer_rows(&t), pager.top)
     };
@@ -1312,4 +1313,37 @@ fn ui_themes_resolve_presets_and_color_overrides() {
     );
     assert_eq!(custom.accent, Color::Rgb(0xff, 0x55, 0x00));
     assert_eq!(super::theme::parse_color("#0a141e"), Some(Color::Rgb(10, 20, 30)));
+}
+
+#[test]
+fn dashboard_and_project_tree_render_and_preview_fixed_size() {
+    let dir = std::env::temp_dir().join(format!("jotter-tree-dash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let nb_path = dir.join("demo.ipynb");
+    crate::notebook::Notebook::new_empty().save(&nb_path).unwrap();
+    std::fs::write(dir.join("helper.py"), "x = 1\n").unwrap();
+
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut app = crate::app::App::open(std::path::PathBuf::new(), None, tx).unwrap();
+    app.dashboard.active = true;
+    app.dashboard.recent = vec![nb_path.clone()];
+    app.tree.root = dir.clone();
+    app.tree.refresh();
+
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 32)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let dash_screen = buffer_rows(&term).join("\n");
+    assert!(dash_screen.contains("New scratchpad notebook"), "{dash_screen}");
+    assert!(dash_screen.contains("demo.ipynb"), "{dash_screen}");
+
+    app.tree.open = true;
+    app.tree.focused = true;
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let tree_screen = buffer_rows(&term).join("\n");
+    assert_eq!(app.view.tree_area.width, crate::ui::TREE_W);
+    assert!(tree_screen.contains("demo.ipynb"), "{tree_screen}");
+    assert!(tree_screen.contains("helper.py"), "{tree_screen}");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
