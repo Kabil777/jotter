@@ -301,6 +301,8 @@ pub struct View {
     pub manual_scroll: bool,
     /// `zz`/`zt`/`zb`: where the next draw puts the selected cell.
     pub align: Option<Align>,
+    /// Last selected cell index observed by `draw` (for auto-centering).
+    pub last_selected: Option<usize>,
     /// Total rendered lines of the last draw (scroll bound).
     pub content_lines: usize,
     last_click: Option<(Instant, u16, u16)>,
@@ -321,6 +323,7 @@ pub struct App {
     /// Empty for a scratchpad (`jotter` without a file); `:w name` names it.
     pub path: PathBuf,
     pub selected: usize,
+    pub fullscreen: bool,
     pub should_quit: bool,
     /// One-shot status message.
     pub message: Option<String>,
@@ -427,6 +430,7 @@ impl App {
             notebook,
             path,
             selected: 0,
+            fullscreen: false,
             should_quit: false,
             message: None,
             keyboard_protocol: false,

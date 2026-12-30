@@ -1173,7 +1173,7 @@ fn zt_zz_zb_place_the_selected_cell() {
     assert_eq!(row_of_c15(&mut app, "zt"), 1, "header on the top row");
     assert_eq!(row_of_c15(&mut app, "zb"), 11, "source on the bottom row");
     assert_eq!(row_of_c15(&mut app, "zz"), 6, "middle");
-    assert_eq!(row_of_c15(&mut app, "j"), 6, "the view stays until it must move");
+    assert_eq!(row_of_c15(&mut app, "j"), 3, "new focused cell centers, shifting c15 up");
 }
 
 #[test]
@@ -1201,25 +1201,25 @@ fn page_keys_move_the_selection_and_the_view_together() {
     };
     let (none, ctrl) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
     assert_eq!(press(&mut app, KeyCode::Char('2'), none), (0, 1));
-    assert_eq!(press(&mut app, KeyCode::Char('j'), none), (2, 7));
-    // a screen is 4 cells, half of one 2; the selection stays on its row
-    assert_eq!(press(&mut app, KeyCode::PageDown, none), (6, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('d'), ctrl), (8, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('f'), ctrl), (12, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('u'), ctrl), (10, 7));
-    assert_eq!(press(&mut app, KeyCode::Char('b'), ctrl), (6, 7));
-    assert_eq!(press(&mut app, KeyCode::PageUp, none), (2, 7));
+    assert_eq!(press(&mut app, KeyCode::Char('j'), none), (2, 6));
+    // a screen is 4 cells, half of one 2; the selection stays centered
+    assert_eq!(press(&mut app, KeyCode::PageDown, none), (6, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('d'), ctrl), (8, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('f'), ctrl), (12, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('u'), ctrl), (10, 6));
+    assert_eq!(press(&mut app, KeyCode::Char('b'), ctrl), (6, 6));
+    assert_eq!(press(&mut app, KeyCode::PageUp, none), (2, 6));
     assert_eq!(press(&mut app, KeyCode::PageUp, none), (0, 1), "stops at the first cell");
     assert_eq!(press(&mut app, KeyCode::PageUp, none), (0, 1));
     // a count repeats
     press(&mut app, KeyCode::Char('3'), none);
     assert_eq!(press(&mut app, KeyCode::PageDown, none).0, 12);
     // Home and End are gg and G, jumps included; page keys are no jumps
-    assert_eq!(press(&mut app, KeyCode::End, none), (29, 11));
+    assert_eq!(press(&mut app, KeyCode::End, none), (29, 6));
     assert_eq!(press(&mut app, KeyCode::PageDown, none), (29, 11), "stops at the last cell");
     press(&mut app, KeyCode::Char('k'), none);
-    assert_eq!(press(&mut app, KeyCode::Char('k'), none), (27, 5));
-    assert_eq!(press(&mut app, KeyCode::PageDown, none), (29, 11), "the view ends where G's does");
+    assert_eq!(press(&mut app, KeyCode::Char('k'), none), (27, 6));
+    assert_eq!(press(&mut app, KeyCode::PageDown, none), (29, 6), "the view ends where G's does");
     assert_eq!(press(&mut app, KeyCode::Home, none), (0, 1));
     assert_eq!(press(&mut app, KeyCode::PageDown, none).0, 4);
     assert_eq!(press(&mut app, KeyCode::Char('o'), ctrl).0, 29);
@@ -1312,4 +1312,33 @@ fn ui_themes_resolve_presets_and_color_overrides() {
     );
     assert_eq!(custom.accent, Color::Rgb(0xff, 0x55, 0x00));
     assert_eq!(super::theme::parse_color("#0a141e"), Some(Color::Rgb(10, 20, 30)));
+}
+
+#[test]
+fn center_focused_cell_and_fullscreen_mode() {
+    let mut nb = crate::notebook::Notebook::new_empty();
+    nb.cells = (0..5)
+        .map(|i| crate::notebook::Cell {
+            cell_type: "code".into(),
+            source: format!("x = {i}"),
+            outputs: None,
+            extra: Default::default(),
+        })
+        .collect();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let path = std::env::temp_dir().join(format!("jotter-fs-{}.ipynb", std::process::id()));
+    std::fs::write(&path, serde_json::to_string(&nb).unwrap()).unwrap();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    assert_eq!(app.view.last_selected, Some(0));
+
+    app.selected = 2;
+    app.fullscreen = true;
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let screen = buffer_rows(&term).join("\n");
+    assert!(screen.contains("x = 2"), "{screen}");
+    assert!(!screen.contains("x = 0"), "{screen}");
 }

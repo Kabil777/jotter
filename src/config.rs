@@ -99,7 +99,7 @@ pub struct UiColors {
 }
 
 /// UI theme preset and color overrides under `[ui]`.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     /// Built-in UI color preset (`"auto"`, `"catppuccin-mocha"`, `"tokyo-night"`,
@@ -107,6 +107,18 @@ pub struct UiConfig {
     pub theme: UiThemePreset,
     /// Per-slot color overrides (`[ui.colors]`).
     pub colors: UiColors,
+    /// Automatically center the focused cell when changing selection.
+    pub center_focused_cell: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: UiThemePreset::default(),
+            colors: UiColors::default(),
+            center_focused_cell: true,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug)]

@@ -325,6 +325,9 @@ impl App {
             ("delm" | "delmarks", letters) if !letters.is_empty() => {
                 self.marks.retain(|c, _| !letters.contains(*c));
             }
+            ("fullscreen" | "fs", "") => {
+                self.fullscreen = !self.fullscreen;
+            }
             ("q" | "q!", "") if editing => self.leave_editor(force),
             ("q", "") => self.quit(),
             ("q!" | "qa!", "") => self.discard_quit(),
@@ -510,6 +513,7 @@ impl App {
                 }
                 None => self.message = Some(format!("mark {c} not set")),
             },
+            (Some('z'), KeyCode::Char('f')) => self.fullscreen = !self.fullscreen,
             (Some('z'), KeyCode::Char('t')) => self.view.align = Some(Align::Top),
             (Some('z'), KeyCode::Char('z')) => self.view.align = Some(Align::Middle),
             (Some('z'), KeyCode::Char('b')) => self.view.align = Some(Align::Bottom),

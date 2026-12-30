@@ -310,10 +310,25 @@ fn layout(app: &mut App, area: Rect) -> FrameLayout {
     // until the neighbourhood is app.rendered. Each round renders at least one
     // cell, so this ends.
     let n = app.notebook.cells.len();
-    let align = app.view.align.take();
+    let sel_changed = app.view.last_selected != Some(app.selected);
+    let align = app.view.align.take().or_else(|| {
+        (sel_changed
+            && !app.view.manual_scroll
+            && crate::config::get().ui.center_focused_cell)
+            .then_some(Align::Middle)
+    });
+    app.view.last_selected = Some(app.selected);
     loop {
-        // prompt + body + separator
-        lay.heights = (0..n).map(|i| 1 + lay.view(&app.rendered, i).body() + 1).collect();
+        // prompt + body + separator (or only selected cell in fullscreen)
+        lay.heights = (0..n)
+            .map(|i| {
+                if app.fullscreen && i != app.selected {
+                    0
+                } else {
+                    1 + lay.view(&app.rendered, i).body() + 1
+                }
+            })
+            .collect();
         // Scroll anchoring: a cell wholly above the view that changed height
         // since it was last laid out (estimate corrected, output grew) moves
         // the view with it, so the content on screen stays put.
@@ -454,7 +469,12 @@ fn paint_cells(frame: &mut Frame, app: &App, lay: &FrameLayout) -> Vec<crate::ap
             (row, kind)
         } else if local <= v.src + v.win_rows {
             let out_row = v.win_start + (local - 1 - v.src);
-            (block.wrap.rows[block.src_rows() + out_row].clone(), HitKind::Output)
+            let mut row = block.wrap.rows[block.src_rows() + out_row].clone();
+            row.spans.insert(
+                0,
+                Span::styled("│ ", Style::new().fg(app.rendered.ui_theme.border)),
+            );
+            (row, HitKind::Output)
         } else if v.footer && local == 1 + v.src + v.win_rows {
             let label = if block.collapsed {
                 format!("··· {} output lines hidden (o) ···", v.out_len)
