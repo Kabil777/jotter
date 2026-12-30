@@ -24,6 +24,7 @@ mod cache;
 mod markdown;
 mod overlays;
 mod prepare;
+mod theme;
 #[cfg(test)]
 mod tests;
 
@@ -222,6 +223,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     {
         log::info!(target: "status", "{m}");
         app.logged_status = Some(m.clone());
+    }
+    if let Some(bg) = app.rendered.ui_theme.canvas_bg {
+        frame.render_widget(
+            ratatui::widgets::Block::default().style(Style::new().bg(bg)),
+            frame.area(),
+        );
     }
     let lay = layout(app, frame.area());
     app.view.hit = paint_cells(frame, app, &lay);

@@ -29,6 +29,86 @@ impl EditorChoice {
     }
 }
 
+/// Built-in UI color presets under `[ui].theme`.
+#[derive(Deserialize, Serialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum UiThemePreset {
+    #[default]
+    Auto,
+    CatppuccinMocha,
+    TokyoNight,
+    GruvboxDark,
+    Nord,
+    MinimalDark,
+    MinimalLight,
+}
+
+impl UiThemePreset {
+    /// Map a unified `theme` name to its matching UI chrome preset.
+    pub fn from_theme_name(name: &str) -> Self {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "catppuccin-mocha" | "catppuccin" | "catppuccin mocha" => Self::CatppuccinMocha,
+            "tokyo-night" | "tokyonight" => Self::TokyoNight,
+            "gruvbox-dark" | "gruvbox" => Self::GruvboxDark,
+            "nord" => Self::Nord,
+            "minimal-dark" => Self::MinimalDark,
+            "minimal-light" => Self::MinimalLight,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Optional color overrides under `[ui.colors]` (`"#rrggbb"`, `"rgb(r,g,b)"`, or ANSI names).
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiColors {
+    /// Primary UI accent color used for titles, prompts, and highlights.
+    pub accent: Option<String>,
+    /// Border color for unfocused cells and panels.
+    pub border: Option<String>,
+    /// Border color for the focused cell.
+    pub border_active: Option<String>,
+    /// Border color for visually selected cells (`V`).
+    pub border_visual: Option<String>,
+    /// Accent color for code cell headers and indicators.
+    pub code: Option<String>,
+    /// Accent color for markdown cell headers.
+    pub markdown: Option<String>,
+    /// Accent color for raw/LaTeX cell headers.
+    pub raw: Option<String>,
+    /// Color for the bold `output` divider label and primary output framing.
+    pub output: Option<String>,
+    /// Color for `stderr` output text and labels.
+    pub stderr: Option<String>,
+    /// Color for tracebacks and inline diagnostic error (`■`) messages.
+    pub error: Option<String>,
+    /// Secondary muted text color (line numbers, dividers, hints).
+    pub muted: Option<String>,
+    /// Status bar background color.
+    pub status_bg: Option<String>,
+    /// Status bar foreground text color.
+    pub status_fg: Option<String>,
+    /// Foreground text color inside solid mode badges (`VIEW`, `NORMAL`, `INSERT`).
+    pub badge_fg: Option<String>,
+    /// Color for cell marks (`ma`, sidebar marks).
+    pub mark: Option<String>,
+    /// Background fill color for floating panels (completion, output menu, which-key).
+    pub panel_bg: Option<String>,
+    /// Highlight background color for the selected row inside floating panels.
+    pub panel_sel: Option<String>,
+}
+
+/// UI theme preset and color overrides under `[ui]`.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct UiConfig {
+    /// Built-in UI color preset (`"auto"`, `"catppuccin-mocha"`, `"tokyo-night"`,
+    /// `"gruvbox-dark"`, `"nord"`, `"minimal-dark"`, `"minimal-light"`).
+    pub theme: UiThemePreset,
+    /// Per-slot color overrides (`[ui.colors]`).
+    pub colors: UiColors,
+}
+
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -116,6 +196,8 @@ pub struct Config {
     /// Format every code cell with `formatter` each time you save with `w`, `W` or `:w`. Autosaves
     /// don't format.
     pub format_on_save: bool,
+    /// UI theme preset and `[ui.colors]` overrides.
+    pub ui: UiConfig,
 }
 
 impl Default for Config {
@@ -136,6 +218,7 @@ impl Default for Config {
             recolor_plots: true,
             formatter: "ruff format -".into(),
             format_on_save: false,
+            ui: UiConfig::default(),
         }
     }
 }

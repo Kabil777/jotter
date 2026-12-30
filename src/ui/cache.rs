@@ -42,6 +42,7 @@ thread_local! {
 pub struct Rendered {
     pub(super) syntaxes: Syntaxes,
     pub(super) theme: Theme,
+    pub ui_theme: super::theme::UiTheme,
     pub(super) picker: Option<Picker>,
     /// Notebook directory: markdown image paths resolve relative to it.
     pub(super) dir: std::path::PathBuf,
@@ -186,13 +187,21 @@ impl Rendered {
     pub fn build(nb: &Notebook, picker: Option<Picker>, dir: std::path::PathBuf) -> Self {
         let syntaxes = Syntaxes::load();
         let mut themes = ThemeSet::load_defaults().themes;
+        let cfg = crate::config::get();
         let theme = themes
-            .remove(&crate::config::get().theme)
+            .remove(&cfg.theme)
             .or_else(|| themes.remove("base16-ocean.dark"))
             .expect("bundled theme");
+        let preset = if cfg.ui.theme == crate::config::UiThemePreset::Auto {
+            crate::config::UiThemePreset::from_theme_name(&cfg.theme)
+        } else {
+            cfg.ui.theme
+        };
+        let ui_theme = super::theme::UiTheme::resolve_with_syntax(preset, &theme, &cfg.ui.colors);
         let mut r = Self {
             syntaxes,
             theme,
+            ui_theme,
             picker,
             dir,
             lang: notebook_language(nb),

@@ -1293,3 +1293,23 @@ fn log_rows_hang_under_the_message() {
     assert_eq!(text(log_rows(&e, 5, 50, true)).len(), 1);
     assert!(text(log_rows(&e, 4, 30, false))[1].starts_with(|c: char| c != ' '));
 }
+
+#[test]
+fn ui_themes_resolve_presets_and_color_overrides() {
+    use crate::config::{UiColors, UiThemePreset};
+    use super::theme::UiTheme;
+    use ratatui::style::Color;
+
+    assert_eq!(UiThemePreset::from_theme_name("tokyo-night"), UiThemePreset::TokyoNight);
+    assert_eq!(UiThemePreset::from_theme_name("gruvbox"), UiThemePreset::GruvboxDark);
+    let gruv = UiTheme::from_preset(UiThemePreset::GruvboxDark);
+    assert_eq!(gruv.accent, Color::Rgb(0x83, 0xa5, 0x98));
+    assert_eq!(gruv.canvas_bg, gruv.panel_bg);
+
+    let custom = UiTheme::resolve(
+        UiThemePreset::Nord,
+        &UiColors { accent: Some("#ff5500".into()), ..Default::default() },
+    );
+    assert_eq!(custom.accent, Color::Rgb(0xff, 0x55, 0x00));
+    assert_eq!(super::theme::parse_color("#0a141e"), Some(Color::Rgb(10, 20, 30)));
+}
