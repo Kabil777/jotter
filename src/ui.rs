@@ -33,8 +33,8 @@ pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit,
 pub use cache::{Rendered, is_latex_raw, notebook_language};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
-    centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_pager,
-    draw_signature, draw_stdin,
+    centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_notify,
+    draw_pager, draw_signature, draw_stdin,
 };
 pub use prepare::{Prepared, Preparer};
 
@@ -681,11 +681,14 @@ fn paint_overlays(
         && p.kind == crate::app::PromptKind::Command
     {
         let found = crate::app::cmd_completions(p.typed(), &app.exec.installed);
-        draw_cmdline(frame, &p.buf, &found, p.menu.as_ref().map(|m| m.1));
+        let chosen = p.menu.as_ref().map(|m| m.1).or_else(|| {
+            (p.buf.is_empty() && !found.is_empty()).then_some(0)
+        });
+        draw_cmdline(frame, &p.buf, &found, chosen, &app.rendered.ui_theme);
     } else if let Some(c) =
         app.editor.as_ref().and_then(|e| e.cmdline()).and_then(|c| c.strip_prefix(':'))
     {
-        draw_cmdline(frame, c, &[], None); // nvim's own `:` line, same look
+        draw_cmdline(frame, c, &[], None, &app.rendered.ui_theme); // nvim's own `:` line, same look
     }
     if let Some(side) = lay.side {
         draw_marks(frame, side, app, &lay.marks);
@@ -694,7 +697,16 @@ fn paint_overlays(
         draw_stdin(frame, req);
     }
     if let Some(pick) = &app.kernel_pick {
-        draw_kernels(frame, pick);
+        draw_kernels(frame, pick, &app.rendered.ui_theme);
+    }
+    if let Some(msg) = &app.message
+        && app.overlay.is_none()
+        && app.prompt.is_none()
+        && app.confirm.is_none()
+        && app.stdin_req.is_none()
+        && app.kernel_pick.is_none()
+    {
+        draw_notify(frame, msg, lay.body, &app.rendered.ui_theme);
     }
 }
 
@@ -755,17 +767,27 @@ fn draw_marks(frame: &mut Frame, area: Rect, app: &App, marks: &[(usize, char)])
 /// The `:` command line: a rounded box in the accent colour a quarter of
 /// the way down, titled and prompted like noice.nvim's cmdline popup. Its
 /// completions `found` (line, note) hang below it, `chosen` highlighted.
-fn draw_cmdline(frame: &mut Frame, text: &str, found: &[(String, &str)], chosen: Option<usize>) {
+fn draw_cmdline(
+    frame: &mut Frame,
+    text: &str,
+    found: &[(String, &str)],
+    chosen: Option<usize>,
+    theme: &theme::UiTheme,
+) {
     use ratatui::widgets::{Block, BorderType, Clear, Padding};
     let area = frame.area();
     let mut rect = centered(area, area.width.saturating_sub(6).clamp(26, 72), 3);
     rect.y = (area.y + area.height / 4).min(area.bottom().saturating_sub(rect.height));
-    let accent = Style::new().fg(Color::Cyan);
-    let block = Block::bordered()
+    let bg = theme.panel_bg;
+    let accent = Style::new().fg(theme.accent);
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(accent)
         .title(Line::styled(" Cmdline ", accent).centered())
         .padding(Padding::horizontal(1));
+    if let Some(bg) = bg {
+        block = block.style(Style::new().bg(bg));
+    }
     let inner = block.inner(rect);
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
@@ -774,43 +796,59 @@ fn draw_cmdline(frame: &mut Frame, text: &str, found: &[(String, &str)], chosen:
     let skip = text.chars().count().saturating_sub(room);
     let tail: String = text.chars().skip(skip).collect();
     frame.set_cursor_position((inner.x + 2 + tail.width() as u16, inner.y));
-    frame.render_widget(
-        Paragraph::new(Line::from(vec![Span::styled("› ", accent), Span::raw(tail)])),
-        inner,
-    );
+    let mut input_p =
+        Paragraph::new(Line::from(vec![Span::styled("› ", accent), Span::raw(tail)]));
+    if let Some(bg) = bg {
+        input_p = input_p.style(Style::new().bg(bg));
+    }
+    frame.render_widget(input_p, inner);
     // the completions: as many rows as fit below, scrolled to the chosen one
     let rows = found.len().min(8).min(area.bottom().saturating_sub(rect.bottom() + 2) as usize);
     if rows == 0 {
         return;
     }
     let menu = Rect { y: rect.bottom(), height: rows as u16 + 2, ..rect };
-    let block = Block::bordered()
+    let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::DarkGray))
+        .border_style(Style::new().fg(theme.border))
         .padding(Padding::horizontal(1));
+    if let Some(bg) = bg {
+        block = block.style(Style::new().bg(bg));
+    }
     let inner = block.inner(menu);
     let name_w = found.iter().map(|(c, _)| c.width()).max().unwrap_or(0);
     let first = chosen.map_or(0, |c| (c + 1).saturating_sub(rows));
+    let sel_st = Style::new().fg(theme.accent).add_modifier(Modifier::BOLD);
     let lines: Vec<Line> = found
         .iter()
         .enumerate()
         .skip(first)
         .take(rows)
         .map(|(i, (cmd, note))| {
-            let line = Line::from(vec![
-                Span::raw(format!("{cmd:name_w$}  ")),
-                Span::styled(*note, Style::new().fg(Color::DarkGray)),
-            ]);
-            if chosen == Some(i) {
-                line.style(Style::new().add_modifier(Modifier::REVERSED))
-            } else {
-                line
+            let selected = chosen == Some(i);
+            let mut spans = vec![
+                Span::styled(if selected { "▎ " } else { "  " }, sel_st),
+                Span::styled(
+                    format!("{cmd:name_w$}  "),
+                    if selected { sel_st } else { Style::default() },
+                ),
+                Span::styled(*note, Style::new().fg(theme.muted)),
+            ];
+            if let Some(bg) = bg {
+                for sp in &mut spans {
+                    sp.style = sp.style.bg(bg);
+                }
             }
+            Line::from(spans)
         })
         .collect();
     frame.render_widget(Clear, menu);
     frame.render_widget(block, menu);
-    frame.render_widget(Paragraph::new(lines), inner);
+    let mut list_p = Paragraph::new(lines);
+    if let Some(bg) = bg {
+        list_p = list_p.style(Style::new().bg(bg));
+    }
+    frame.render_widget(list_p, inner);
 }
 
 fn line_chars(line: &Line) -> usize {

@@ -1088,8 +1088,8 @@ fn command_line_draws_as_a_titled_popup() {
     assert!(rows[top].trim_start().starts_with('╭'));
     assert!(rows[top + 1].contains("│ › wq"), "{}", rows[top + 1]);
     assert!(!rows.last().unwrap().contains("wq"), "not echoed in the status line");
-    // its completions hang below, the chosen one's row reversed
-    assert!(rows[top + 4].contains("│ wq  save, then"), "{}", rows[top + 4]);
+    // its completions hang below, the chosen one's row marked with `▎ `
+    assert!(rows[top + 4].contains("│   wq  save, then"), "{}", rows[top + 4]);
     app.exec.installed = vec!["python3".into(), "ir".into()];
     app.prompt = Some(crate::app::Prompt {
         kind: crate::app::PromptKind::Command,
@@ -1101,7 +1101,8 @@ fn command_line_draws_as_a_titled_popup() {
     assert!(rows[top + 1].contains("› kernel ir") && rows[top + 4].contains("kernel python3"));
     let cell = &terminal.backend().buffer()
         [(rows[top + 5].find("kernel ir").unwrap() as u16, top as u16 + 5)];
-    assert!(cell.modifier.contains(Modifier::REVERSED), "{}", rows[top + 5]);
+    assert!(rows[top + 5].contains("▎ kernel ir"), "{}", rows[top + 5]);
+    assert!(cell.modifier.contains(Modifier::BOLD), "{}", rows[top + 5]);
     // nothing completes: no box
     app.prompt.as_mut().unwrap().menu = Some(("nope".into(), 0));
     terminal.draw(|f| draw(f, &mut app)).unwrap();
@@ -1312,4 +1313,28 @@ fn ui_themes_resolve_presets_and_color_overrides() {
     );
     assert_eq!(custom.accent, Color::Rgb(0xff, 0x55, 0x00));
     assert_eq!(super::theme::parse_color("#0a141e"), Some(Color::Rgb(10, 20, 30)));
+}
+
+#[test]
+fn notify_toast_and_cmdline_pointer_render_cleanly() {
+    let mut nb = crate::notebook::Notebook::new_empty();
+    nb.cells[0].source = "x = 1".into();
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let path = std::env::temp_dir().join(format!("jotter-notify-{}.ipynb", std::process::id()));
+    std::fs::write(&path, serde_json::to_string(&nb).unwrap()).unwrap();
+    let mut app = crate::app::App::open(path.clone(), None, tx).unwrap();
+    std::fs::remove_file(&path).ok();
+
+    app.message = Some("saved notebook".into());
+    let mut term = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let screen = buffer_rows(&term).join("\n");
+    assert!(screen.contains("Messages"), "{screen}");
+    assert!(screen.contains("saved notebook"), "{screen}");
+
+    app.message = None;
+    app.on_key(crossterm::event::KeyEvent::from(crossterm::event::KeyCode::Char(':')));
+    term.draw(|f| draw(f, &mut app)).unwrap();
+    let cmd_screen = buffer_rows(&term).join("\n");
+    assert!(cmd_screen.contains("▎ "), "{cmd_screen}");
 }
