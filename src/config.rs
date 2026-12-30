@@ -116,6 +116,27 @@ pub struct Config {
     /// Format every code cell with `formatter` each time you save with `w`, `W` or `:w`. Autosaves
     /// don't format.
     pub format_on_save: bool,
+    /// Leader key for multi-key normal-mode chords (`"space"`, `","`, `"\\"` or `"none"`).
+    pub leader: String,
+}
+
+impl Config {
+    pub fn parse_leader(s: &str) -> Option<char> {
+        let lower = s.trim().to_ascii_lowercase();
+        if s == " " || lower == "space" || lower == "<space>" {
+            return Some(' ');
+        }
+        if lower.is_empty() || lower == "none" || lower == "off" {
+            return None;
+        }
+        let mut chars = s.chars();
+        let ch = chars.next()?;
+        chars.next().is_none().then_some(ch)
+    }
+
+    pub fn leader_char(&self) -> Option<char> {
+        Self::parse_leader(&self.leader)
+    }
 }
 
 impl Default for Config {
@@ -136,6 +157,7 @@ impl Default for Config {
             recolor_plots: true,
             formatter: "ruff format -".into(),
             format_on_save: false,
+            leader: "space".into(),
         }
     }
 }

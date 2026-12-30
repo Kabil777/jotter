@@ -65,11 +65,21 @@ impl App {
             let source = editor.source();
             self.write_from_editor(source, force);
         }
-        // :q/:wq/ZZ/... inside nvim: leave the cell instead of exiting nvim
+        // :q/:wq/ZZ/... inside nvim: leave the cell; :qa/:qa!: quit app
         if let Some(editor) = &mut self.editor
-            && let Some(discard) = editor.take_quit_request()
+            && let Some(req) = editor.take_quit_request()
         {
-            self.leave_editor(discard); // :q!/ZQ discard
+            match req {
+                crate::nvim::QuitRequest::LeaveCell { discard } => self.leave_editor(discard),
+                crate::nvim::QuitRequest::QuitApp { force } => {
+                    self.leave_editor(false);
+                    if force {
+                        self.discard_quit();
+                    } else {
+                        self.quit();
+                    }
+                }
+            }
             return;
         }
         match outcome {

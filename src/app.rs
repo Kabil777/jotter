@@ -309,6 +309,14 @@ pub struct View {
     wheel_latch: Option<(Instant, WheelTarget)>,
 }
 
+/// Active normal-mode multi-key prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Prefix {
+    Char(char),
+    Leader,
+    LeaderSub(char),
+}
+
 pub struct App {
     pub notebook: Notebook,
     /// What the notebook looks like: the render cache, kept in step with
@@ -341,8 +349,9 @@ pub struct App {
     pub overlay: Option<Overlay>,
     /// Pending question; the next key answers it (shown on the status line).
     pub confirm: Option<Confirm>,
-    /// First key of a two-key chord (dd, yy, gg).
-    pending: Option<char>,
+    /// First key of a two-key chord (dd, yy, gg, <leader>).
+    pending: Option<Prefix>,
+    pub leader: Option<char>,
     /// Vim-style jump list of cell ids (ids survive inserts and moves);
     /// `jump_at` == len means "at the newest position, not in the list".
     jumps: Vec<String>,
@@ -441,6 +450,7 @@ impl App {
             overlay: None,
             confirm: None,
             pending: None,
+            leader: crate::config::get().leader_char(),
             jumps: Vec::new(),
             jump_at: 0,
             marks: Default::default(),

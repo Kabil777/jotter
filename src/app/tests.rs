@@ -315,6 +315,7 @@ fn run_all_follows_the_running_cell_until_manual_movement() {
 fn space_runs_x_runs_all_ctrl_r_redoes() {
     let mut app = one_cell_app("keys");
     app.on_key(key(' '));
+    app.on_key(key(' '));
     assert_eq!(app.message.as_deref(), Some("no kernel — R to (re)start one"));
     app.on_key(key('a'));
     app.on_key(key('u'));
@@ -807,4 +808,31 @@ fn marks_set_jump_and_follow_their_cell() {
     }
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.marks.is_empty());
+}
+
+#[test]
+fn leader_key_actions_cancel_and_custom_leader() {
+    let mut app = one_cell_app("leader");
+    assert_eq!(app.leader, Some(' '));
+    // <leader>ca creates a new cell below
+    app.on_key(key(' '));
+    assert_eq!(app.pending, Some(Prefix::Leader));
+    app.on_key(key('c'));
+    assert_eq!(app.pending, Some(Prefix::LeaderSub('c')));
+    app.on_key(key('a'));
+    assert_eq!(app.notebook.cells.len(), 2);
+    assert_eq!(app.selected, 1);
+
+    // Esc cancels a pending leader chord
+    app.on_key(key(' '));
+    app.on_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+    assert_eq!(app.pending, None);
+
+    // Custom leader
+    app.leader = Some(',');
+    app.on_key(key(','));
+    assert_eq!(app.pending, Some(Prefix::Leader));
+    app.on_key(key('c'));
+    app.on_key(key('t'));
+    assert_eq!(app.notebook.cells[app.selected].cell_type, "markdown");
 }

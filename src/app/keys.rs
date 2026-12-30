@@ -371,7 +371,7 @@ impl App {
     /// Quit without saving. The autosave stays behind as a safety net, but
     /// a scratchpad's goes, like vim's `:q!` dropping a no-name swap file
     /// (else every later `jotter` would offer to restore the throwaway).
-    fn discard_quit(&mut self) {
+    pub(super) fn discard_quit(&mut self) {
         if self.is_scratch() {
             let _ = std::fs::remove_file(self.autosave_path());
         }
@@ -492,7 +492,26 @@ impl App {
             self.page(halves * step as isize);
             return Action::None;
         }
-        match (pending, key.code) {
+        if let Some(Prefix::Leader) = pending {
+            return self.on_key_leader(key);
+        }
+        if let Some(Prefix::LeaderSub(sub)) = pending {
+            return self.on_key_leader_sub(sub, key);
+        }
+        let pending_ch = match pending {
+            Some(Prefix::Char(c)) => Some(c),
+            _ => None,
+        };
+        if pending_ch.is_none()
+            && self.leader.is_some_and(|l| {
+                key.code == KeyCode::Char(l)
+                    && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            })
+        {
+            self.pending = Some(Prefix::Leader);
+            return Action::None;
+        }
+        match (pending_ch, key.code) {
             (Some('d'), KeyCode::Char('d')) => self.delete_cells(self.selected..self.selected + 1),
             (Some('y'), KeyCode::Char('y')) => {
                 return self.yank_cells(self.selected..self.selected + 1);
@@ -566,7 +585,7 @@ impl App {
                     return Action::ExternalEdit;
                 }
                 KeyCode::Char('g') => {
-                    self.pending = Some('g');
+                    self.pending = Some(Prefix::Char('g'));
                     self.count = count; // keep it for 5gg
                 }
                 KeyCode::Home => {
@@ -586,8 +605,8 @@ impl App {
                     self.step_jump(1)
                 }
                 KeyCode::Tab => self.step_jump(1),
-                KeyCode::Char('d') => self.pending = Some('d'),
-                KeyCode::Char('y') => self.pending = Some('y'),
+                KeyCode::Char('d') => self.pending = Some(Prefix::Char('d')),
+                KeyCode::Char('y') => self.pending = Some(Prefix::Char('y')),
                 KeyCode::Char('/') => {
                     self.prompt = Some(Prompt::new(PromptKind::Search, String::new()))
                 }
@@ -651,9 +670,9 @@ impl App {
                     self.move_cells(self.selected..self.selected + 1, -1);
                 }
                 KeyCode::Char('t') => self.toggle_type(),
-                KeyCode::Char('m') => self.pending = Some('m'),
-                KeyCode::Char('\'') => self.pending = Some('\''),
-                KeyCode::Char('`') => self.pending = Some('`'),
+                KeyCode::Char('m') => self.pending = Some(Prefix::Char('m')),
+                KeyCode::Char('\'') => self.pending = Some(Prefix::Char('\'')),
+                KeyCode::Char('`') => self.pending = Some(Prefix::Char('`')),
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(k) = &self.exec.kernel {
                         k.interrupt();
@@ -675,7 +694,7 @@ impl App {
                     return Action::Copy(text);
                 }
                 KeyCode::Char('Y') => return self.yank_output(),
-                KeyCode::Char('z') => self.pending = Some('z'),
+                KeyCode::Char('z') => self.pending = Some(Prefix::Char('z')),
                 KeyCode::Char('Z') => {
                     if let Some(cell) = self.notebook.cells.get(self.selected) {
                         let native = self.rendered.toggle_full_images(self.selected, cell);
@@ -688,6 +707,124 @@ impl App {
                 }
                 _ => {}
             },
+        }
+        Action::None
+    }
+
+    fn on_key_leader(&mut self, key: KeyEvent) -> Action {
+        if key.code == KeyCode::Esc {
+            return Action::None;
+        }
+        let KeyCode::Char(ch) = key.code else { return Action::None };
+        if self.leader == Some(ch) {
+            self.run_cell(self.selected);
+            return Action::None;
+        }
+        match ch {
+            'r' => {
+                self.run_cell(self.selected);
+                self.selected =
+                    (self.selected + 1).min(self.notebook.cells.len().saturating_sub(1));
+            }
+            '/' => self.prompt = Some(Prompt::new(PromptKind::Search, String::new())),
+            'w' => {
+                self.save_notebook(false);
+            }
+            'q' => self.quit(),
+            '?' => self.overlay = Some(Overlay::Help(Help::default())),
+            'c' | 'k' | 'o' | 'z' | 'f' => {
+                self.pending = Some(Prefix::LeaderSub(ch));
+            }
+            _ => {}
+        }
+        Action::None
+    }
+
+    fn on_key_leader_sub(&mut self, sub: char, key: KeyEvent) -> Action {
+        if key.code == KeyCode::Esc {
+            return Action::None;
+        }
+        let KeyCode::Char(ch) = key.code else { return Action::None };
+        match (sub, ch) {
+            ('c', 'a') => self.insert_cell(self.selected + 1),
+            ('c', 'b') => self.insert_cell(self.selected),
+            ('c', 'd') => self.delete_cells(self.selected..self.selected + 1),
+            ('c', 'y') => return self.yank_cells(self.selected..self.selected + 1),
+            ('c', 'p') => self.paste(self.selected + 1),
+            ('c', 'P') => self.paste(self.selected),
+            ('c', 't') => self.toggle_type(),
+            ('c', 'f') => self.message = Some(self.format_cells(self.selected..self.selected + 1)),
+            ('c', 'F') => {
+                self.message = Some(self.format_cells(0..self.notebook.cells.len()))
+            }
+            ('c', 'm') => self.merge_cells(self.selected..self.selected + 2),
+            ('c', 'J') => {
+                let _ = self.move_cells(self.selected..self.selected + 1, 1);
+            }
+            ('c', 'K') => {
+                let _ = self.move_cells(self.selected..self.selected + 1, -1);
+            }
+
+            ('k', 'r') => {
+                self.run_cell(self.selected);
+                self.selected =
+                    (self.selected + 1).min(self.notebook.cells.len().saturating_sub(1));
+            }
+            ('k', 'x') => {
+                self.exec.follow = true;
+                self.run_range(0..self.notebook.cells.len());
+            }
+            ('k', '<') => self.run_range(0..self.selected),
+            ('k', '>') => self.run_range(self.selected..self.notebook.cells.len()),
+            ('k', 'R') => self.restart_kernel(false),
+            ('k', 'i') => {
+                if let Some(k) = &self.exec.kernel {
+                    k.interrupt();
+                    self.message = Some("interrupt sent".into());
+                }
+            }
+
+            ('o', 'h') => {
+                if let Some(b) = self.rendered.blocks.get_mut(self.selected) {
+                    b.collapsed = !b.collapsed;
+                }
+            }
+            ('o', 'c') => self.clear_outputs(self.selected..self.selected + 1),
+            ('o', 'C') => self.clear_outputs(0..self.notebook.cells.len()),
+            ('o', 'y') => return self.yank_output(),
+            ('o', 'z') => {
+                self.overlay = self
+                    .notebook
+                    .cells
+                    .get(self.selected)
+                    .and_then(|c| self.rendered.zoom_image(c, self.view.body))
+                    .map(Overlay::Zoom);
+            }
+
+            ('z', 't') => self.view.align = Some(Align::Top),
+            ('z', 'z') => self.view.align = Some(Align::Middle),
+            ('z', 'b') => self.view.align = Some(Align::Bottom),
+            ('z', 'n') => {
+                if let Some(cell) = self.notebook.cells.get(self.selected) {
+                    let _ = self.rendered.toggle_full_images(self.selected, cell);
+                }
+            }
+
+            ('f', 's') => {
+                self.save_notebook(false);
+            }
+            ('f', 'w') => {
+                self.save_notebook(true);
+            }
+            ('f', 'a') => {
+                self.overwrite_armed = None;
+                self.prompt =
+                    Some(Prompt::new(PromptKind::SaveAs, self.path.display().to_string()));
+            }
+            ('f', 'l') => self.overlay = Some(Overlay::Logs(Logs::default())),
+            ('f', 'c') => self.prompt = Some(Prompt::new(PromptKind::Command, String::new())),
+            ('f', 'q') => self.quit(),
+            _ => {}
         }
         Action::None
     }
