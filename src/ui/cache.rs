@@ -44,6 +44,7 @@ pub struct Rendered {
     pub(super) theme: Theme,
     pub ui_theme: super::theme::UiTheme,
     pub(super) picker: Option<Picker>,
+    pub render_images: bool,
     /// Notebook directory: markdown image paths resolve relative to it.
     pub(super) dir: std::path::PathBuf,
     /// Code-cell language (syntect token: "python", "r", ...), from the
@@ -203,6 +204,7 @@ impl Rendered {
             theme,
             ui_theme,
             picker,
+            render_images: cfg.ui.render_images,
             dir,
             lang: notebook_language(nb),
             lang_hints: lexer_hints(nb.extra.get("metadata").and_then(|m| m.get("language_info"))),
@@ -218,6 +220,15 @@ impl Rendered {
     /// The terminal's graphics, once it has been asked (None: no images).
     pub fn set_picker(&mut self, picker: Option<Picker>) {
         self.picker = picker;
+    }
+
+    pub fn set_render_images(&mut self, enabled: bool) {
+        if self.render_images != enabled {
+            self.render_images = enabled;
+            for b in &mut self.blocks {
+                b.rendered = false;
+            }
+        }
     }
 
     /// Lay every block out for `width`: rendered blocks rewrap, the rest get
@@ -571,6 +582,9 @@ impl Rendered {
     /// Otherwise it is shown at the size its metadata asks for (see
     /// `display_px`), as JupyterLab does, times `image_scale`.
     fn try_image(&self, output: &Value, full: bool, est: bool) -> Option<InlineImage> {
+        if !self.render_images {
+            return None;
+        }
         let fit = self.fit()?;
         if est {
             let px = self.output_image_px(output)?;
@@ -1029,10 +1043,24 @@ pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
                     return l.style(style);
                 }
                 // IPython < 9.14 marks a traceback's error range with only
-                // bg:ansiyellow, leaving syntax colours unreadable on it
+                // bg:ansiyellow, leaving syntax colours unreadable on it;
+                // strip dark neutral ANSI backgrounds so they inherit the theme bg.
                 for s in &mut l.spans {
                     if matches!(s.style.bg, Some(Color::Yellow | Color::LightYellow)) {
                         s.style.fg = Some(Color::Black);
+                    } else if matches!(
+                        s.style.bg,
+                        Some(
+                            Color::Reset
+                                | Color::Black
+                                | Color::DarkGray
+                                | Color::Indexed(232..=242)
+                        )
+                    ) || matches!(
+                        s.style.bg,
+                        Some(Color::Rgb(r, g, b)) if r < 60 && g < 60 && b < 60
+                    ) {
+                        s.style.bg = None;
                     }
                 }
                 l
@@ -1040,4 +1068,14 @@ pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {
             .collect(),
         Err(_) => text.lines().map(|l| Line::styled(l.to_string(), style)).collect(),
     }
+}
+
+pub fn output_image_bytes(output: &Value) -> Option<(&'static str, Vec<u8>)> {
+    let data = output.get("data")?;
+    for (mime, ext) in [("image/png", "png"), ("image/jpeg", "jpg"), ("image/gif", "gif")] {
+        if let Some(v) = data.get(mime) {
+            return Some((ext, b64_bytes(v)?));
+        }
+    }
+    data.get("image/svg+xml").map(|v| ("svg", join_multiline(v).into_bytes()))
 }

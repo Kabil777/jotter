@@ -30,7 +30,7 @@ mod tests;
 
 use block::{Wrapped, wrap_lines};
 pub use block::{flush_kitty_deletes, flush_kitty_transmits, take_kitty_transmit, tmux_wrap};
-pub use cache::{Rendered, is_latex_raw, notebook_language};
+pub use cache::{Rendered, is_latex_raw, notebook_language, output_image_bytes};
 pub use overlays::{COMPLETION_ROWS, HELP, scroll_window};
 use overlays::{
     centered, draw_completion, draw_debug, draw_help, draw_kernels, draw_logs, draw_pager,

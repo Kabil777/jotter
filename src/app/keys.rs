@@ -325,6 +325,16 @@ impl App {
             ("delm" | "delmarks", letters) if !letters.is_empty() => {
                 self.marks.retain(|c, _| !letters.contains(*c));
             }
+            ("images", "") => {
+                let next = !self.rendered.render_images;
+                self.rendered.set_render_images(next);
+                self.message = Some(if next {
+                    "inline images enabled".into()
+                } else {
+                    "inline images hidden (gi to restore)".into()
+                });
+            }
+            ("saveimage" | "saveimg", "") => self.save_output_image_at(self.selected, 0),
             ("q" | "q!", "") if editing => self.leave_editor(force),
             ("q", "") => self.quit(),
             ("q!" | "qa!", "") => self.discard_quit(),
@@ -525,6 +535,15 @@ impl App {
                     None => "no image output in this cell".into(),
                 });
             }
+            (Some('g'), KeyCode::Char('i')) => {
+                let next = !self.rendered.render_images;
+                self.rendered.set_render_images(next);
+                self.message = Some(if next {
+                    "inline images enabled".into()
+                } else {
+                    "inline images hidden (gi to restore)".into()
+                });
+            }
             (Some('g'), KeyCode::Char('g')) => {
                 self.mark_jump();
                 self.selected = count.map_or(0, |c| c.saturating_sub(1).min(last)) // 5gg like 5G
@@ -690,5 +709,23 @@ impl App {
             },
         }
         Action::None
+    }
+
+    fn save_output_image_at(&mut self, cell_idx: usize, img_idx: usize) {
+        let Some(cell) = self.notebook.cells.get(cell_idx) else { return };
+        let found =
+            cell.outputs.iter().flatten().filter_map(crate::ui::output_image_bytes).nth(img_idx);
+        let Some((ext, bytes)) = found else {
+            self.message = Some("no image output in this cell".into());
+            return;
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let dest = std::env::temp_dir().join(format!("jotter-cell-{}-{ts}.{ext}", cell_idx + 1));
+        match std::fs::write(&dest, bytes) {
+            Ok(()) => self.message = Some(format!("image saved to {}", dest.display())),
+            Err(e) => self.message = Some(format!("save image failed: {e}")),
+        }
     }
 }

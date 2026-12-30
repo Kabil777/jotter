@@ -808,3 +808,26 @@ fn marks_set_jump_and_follow_their_cell() {
     app.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
     assert!(app.marks.is_empty());
 }
+
+#[test]
+fn render_images_toggle_and_saveimage_work() {
+    let mut app = one_cell_app("img");
+    assert!(app.rendered.render_images);
+    app.on_key(key('g'));
+    app.on_key(key('i'));
+    assert!(!app.rendered.render_images);
+    app.ex_command("images");
+    assert!(app.rendered.render_images);
+
+    app.notebook.cells[0].outputs = Some(vec![serde_json::json!({
+        "output_type": "display_data",
+        "data": {"image/svg+xml": "<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/>"},
+        "metadata": {}
+    })]);
+    app.ex_command("saveimage");
+    let msg = app.message.as_deref().unwrap();
+    assert!(msg.starts_with("image saved to "), "{msg}");
+    let path = msg.strip_prefix("image saved to ").unwrap();
+    assert!(std::path::Path::new(path).exists());
+    let _ = std::fs::remove_file(path);
+}

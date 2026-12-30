@@ -99,7 +99,7 @@ pub struct UiColors {
 }
 
 /// UI theme preset and color overrides under `[ui]`.
-#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct UiConfig {
     /// Built-in UI color preset (`"auto"`, `"catppuccin-mocha"`, `"tokyo-night"`,
@@ -107,6 +107,14 @@ pub struct UiConfig {
     pub theme: UiThemePreset,
     /// Per-slot color overrides (`[ui.colors]`).
     pub colors: UiColors,
+    /// Render inline images (plots, markdown images, LaTeX) inside cells.
+    pub render_images: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self { theme: UiThemePreset::default(), colors: UiColors::default(), render_images: true }
+    }
 }
 
 #[derive(Deserialize, Serialize, Debug)]
