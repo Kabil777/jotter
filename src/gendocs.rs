@@ -109,6 +109,7 @@ fn configuration() -> String {
             "bool" => "boolean",
             "String" | "EditorChoice" => "string",
             "f32" => "number",
+            "SqlConfig" => "table",
             _ => "integer",
         };
         let default = defaults.get(name).map(|v| v.to_string()).unwrap_or_default();

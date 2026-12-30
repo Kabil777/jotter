@@ -29,6 +29,31 @@ impl EditorChoice {
     }
 }
 
+/// SQL magic & LSP defaults under `[sql]`.
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(default, deny_unknown_fields)]
+pub struct SqlConfig {
+    /// Default SQL DSN or connection alias when a `%%sql` cell omits one.
+    pub default_dsn: Option<String>,
+    /// Default row limit for SQL queries when `--limit` is omitted (`0` = unlimited).
+    pub default_limit: usize,
+    /// Named SQL connection aliases (supports `$ENV_VAR` expansion).
+    pub connections: std::collections::HashMap<String, String>,
+    /// SQL LSP server (`"auto"`, `"sqls"`, `"sql-language-server"`, or `"off"`).
+    pub lsp: String,
+}
+
+impl Default for SqlConfig {
+    fn default() -> Self {
+        Self {
+            default_dsn: None,
+            default_limit: 500,
+            connections: std::collections::HashMap::new(),
+            lsp: "auto".into(),
+        }
+    }
+}
+
 #[derive(Deserialize, Serialize, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -116,6 +141,8 @@ pub struct Config {
     /// Format every code cell with `formatter` each time you save with `w`, `W` or `:w`. Autosaves
     /// don't format.
     pub format_on_save: bool,
+    /// SQL magic and LSP settings under `[sql]`.
+    pub sql: SqlConfig,
 }
 
 impl Default for Config {
@@ -136,6 +163,7 @@ impl Default for Config {
             recolor_plots: true,
             formatter: "ruff format -".into(),
             format_on_save: false,
+            sql: SqlConfig::default(),
         }
     }
 }

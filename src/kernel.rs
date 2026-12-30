@@ -65,6 +65,15 @@ pub enum Event {
     Info(String),
     /// Active-cell inline diagnostics (syntax errors & lint warnings).
     Diagnostics { epoch: u64, cell_id: String, source: String, items: Vec<crate::app::Diagnostic> },
+    /// Background SQL schema introspection finished.
+    #[allow(dead_code)]
+    SqlSchema { dsn: String, dialect: crate::magic::SqlDialect, schema: crate::magic::DbSchema },
+    /// SQL LSP completion items arrived.
+    #[allow(dead_code)]
+    SqlLspCompletions { uri: String, items: Vec<(String, String)> },
+    /// SQL LSP published diagnostics for a cell URI.
+    #[allow(dead_code)]
+    SqlLspDiagnostics { uri: String, items: Vec<crate::app::Diagnostic> },
 }
 
 pub struct Kernel {

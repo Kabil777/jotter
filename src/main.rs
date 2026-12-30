@@ -5,6 +5,8 @@ mod gendocs;
 mod kernel;
 mod latex;
 mod log;
+mod lsp;
+mod magic;
 mod notebook;
 mod nvim;
 mod percent;

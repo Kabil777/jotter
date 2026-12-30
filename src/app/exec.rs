@@ -507,6 +507,9 @@ impl App {
                     self.diag.lint = Some((cell_id, source, items));
                 }
             }
+            Event::SqlSchema { .. }
+            | Event::SqlLspCompletions { .. }
+            | Event::SqlLspDiagnostics { .. } => {}
         }
     }
 }
