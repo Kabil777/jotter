@@ -467,6 +467,19 @@ impl Rendered {
                 .or_else(|| typeset.then(|| self.try_latex(output, est))?)
             {
                 self.push_image(img, &mut lines, &mut images);
+            } else if let Some(csv_val) = data.and_then(|d| d.get("text/csv")) {
+                lines.extend(super::csv::render_inline_table(
+                    &join_multiline(csv_val),
+                    est,
+                    &self.ui_theme,
+                ));
+            } else if let Some(json_val) = data.and_then(|d| d.get("application/json")) {
+                let pretty = pretty_json_value(json_val);
+                if est {
+                    lines.extend(Self::plain(&pretty));
+                } else {
+                    lines.extend(self.highlight(&pretty, "json"));
+                }
             } else if let Some(md) = data.and_then(|d| d.get("text/markdown")).filter(|_| typeset) {
                 let (md_lines, md_images, _) = self.render_markdown(&join_multiline(md), None, est);
                 let base = lines.len();
@@ -987,6 +1000,15 @@ pub(super) fn expand_tabs(text: &str) -> String {
         }
     }
     out
+}
+
+pub fn pretty_json_value(v: &Value) -> String {
+    if let Some(s) = v.as_str()
+        && let Ok(parsed) = serde_json::from_str::<Value>(s)
+    {
+        return serde_json::to_string_pretty(&parsed).unwrap_or_else(|_| s.to_string());
+    }
+    serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string())
 }
 
 pub(super) fn output_lines(output: &Value) -> Vec<Line<'static>> {

@@ -1313,3 +1313,22 @@ fn ui_themes_resolve_presets_and_color_overrides() {
     assert_eq!(custom.accent, Color::Rgb(0xff, 0x55, 0x00));
     assert_eq!(super::theme::parse_color("#0a141e"), Some(Color::Rgb(10, 20, 30)));
 }
+
+#[test]
+fn csv_parser_and_inline_table_render_cleanly() {
+    let raw = "name,age,note\nAlice,30,\"hi, there\"\nBob,NaN,NULL\n";
+    let tbl = super::csv::parse_csv(raw, super::csv::CsvDelimiter::Auto, true).unwrap();
+    assert_eq!(tbl.headers, vec!["name", "age", "note"]);
+    assert!(super::csv::is_null(&tbl.rows[1][1]));
+    assert!(super::csv::is_null(&tbl.rows[1][2]));
+    assert_eq!(super::csv::parse_number(" 42 "), Some(42.0));
+    assert_eq!(super::csv::compare_cells("2", "10"), std::cmp::Ordering::Less);
+
+    let theme = super::theme::UiTheme::from_preset(crate::config::UiThemePreset::TokyoNight);
+    let lines: Vec<String> = super::csv::render_inline_table(raw, false, &theme)
+        .into_iter()
+        .map(|l| l.to_string())
+        .collect();
+    let joined = lines.join("\n");
+    assert!(joined.contains("Alice") && joined.contains("hi, there"), "{joined}");
+}

@@ -21,6 +21,7 @@ use crate::{
 
 mod block;
 mod cache;
+mod csv;
 mod markdown;
 mod overlays;
 mod prepare;
