@@ -1,17 +1,41 @@
 ---
 title: "Themes"
-description: "Every syntax theme jOtter ships, each on a terminal background that suits it."
+description: "Unified UI + syntax presets, bundled syntax themes, live :theme switching, and custom [ui.colors] tokens."
 ---
 
 import Still from '../../../components/Still.astro';
 
-The [`theme`](/jotter/reference/configuration/#theme) setting picks the syntax-highlighting theme for code cells and fenced code in markdown. The rest of jOtter's interface uses your terminal's own colours, and plots [follow the terminal's colours](/jotter/guides/outputs/#plots-in-your-terminals-colours) too, so pick a theme that suits your terminal's background:
+The [`theme`](/jotter/reference/configuration/#theme) setting controls both jOtter's **UI palette** (cell borders, headers, status bar, completion/hint popups) and **syntax highlighting** for code cells and fenced blocks in markdown:
 
 ```toml title="~/.config/jotter/config.toml"
-theme = "base16-ocean.light"
+theme = "gruvbox-dark"
 ```
 
-## Dark
+Switch themes live inside a session with `:theme <name>`, or override individual UI color tokens under [`[ui.colors]`](/jotter/reference/configuration/#ui-color-overrides) (see [UI configuration](/jotter/reference/ui-configuration/)). Plots automatically [follow your terminal's colours](/jotter/guides/outputs/#plots-in-your-terminals-colours) unless `recolor_plots = false`.
+
+## Unified UI + syntax presets
+
+These presets apply matched colors across both the TUI interface and code syntax:
+
+| Value | UI style | Syntax theme |
+| --- | --- | --- |
+| `"auto"` | Derives full UI palette, panels, and chrome directly from the active syntax theme | Follows active syntax theme (`base16-ocean.dark` by default) |
+| `"gruvbox-dark"` *(or `"gruvbox"`)* | Gruvbox Dark palette with neutral borders & aqua accents | `gruvbox-dark` |
+| `"catppuccin-mocha"` *(or `"catppuccin"`)* | Catppuccin Mocha palette | `catppuccin-mocha` |
+| `"tokyo-night"` | Tokyo Night Storm/Night palette | Built-in `tokyo-night` |
+| `"nord"` | Nord Polar Night & Frost palette | `nord` |
+| `"minimal-dark"` | Clean zinc monochrome dark UI | `base16-ocean.dark` |
+| `"minimal-light"` | Crisp monochrome paper UI | `InspiredGitHub` |
+
+## Bundled syntax themes
+
+Any theme name shipped by `syntect` or `two-face` also works in `theme` and `:theme <name>` (including `base16-ocean.dark` (default), `base16-ocean.light`, `base16-eighties.dark`, `base16-mocha.dark`, `InspiredGitHub`, `Solarized (dark)`, `Solarized (light)`, `gruvbox-light`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-latte`, `dracula`, `OneHalfDark`, `OneHalfLight`, and `Monokai Extended`).
+
+Every dark and light syntax theme automatically derives matching panel backgrounds, status bar, borders, mode badges, and notification colors directly from its own palette rather than falling back to generic ANSI defaults.
+
+## Gallery
+
+### Dark
 
 <div class="gallery">
   <Still name="theme-ocean-dark" alt="jOtter with the base16-ocean.dark theme" caption="base16-ocean.dark (default)" />
@@ -20,12 +44,10 @@ theme = "base16-ocean.light"
   <Still name="theme-solarized-dark" alt="jOtter with the Solarized (dark) theme" caption="Solarized (dark)" />
 </div>
 
-## Light
+### Light
 
 <div class="gallery">
   <Still name="theme-ocean-light" alt="jOtter with the base16-ocean.light theme" caption="base16-ocean.light" />
   <Still name="theme-inspired-github" alt="jOtter with the InspiredGitHub theme" caption="InspiredGitHub" />
   <Still name="theme-solarized-light" alt="jOtter with the Solarized (light) theme" caption="Solarized (light)" />
 </div>
-
-With a light theme, math is drawn in a dark colour too. The theme name decides that: names containing `light`, and `InspiredGitHub`, count as light.

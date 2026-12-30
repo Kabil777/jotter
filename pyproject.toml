@@ -6,3 +6,8 @@ build-backend = "maturin"
 
 [tool.maturin]
 bindings = "bin"
+
+[dependency-groups]
+dev = [
+    "ipykernel>=7.4.0",
+]

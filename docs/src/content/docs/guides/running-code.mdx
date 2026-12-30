@@ -14,13 +14,15 @@ Cells run on the notebook's [kernel](/jotter/getting-started/kernels/). Output s
 
 | Key | Does |
 | --- | --- |
-| <kbd>Shift</kbd>+<kbd>Enter</kbd> or <kbd>r</kbd> | Run the cell and select the next one |
-| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>Space</kbd> | Run the cell and stay on it |
-| <kbd>X</kbd> | Run all cells |
-| <kbd>&lt;</kbd> | Run all cells above the selected one |
-| <kbd>&gt;</kbd> | Run the selected cell and all cells below |
+| <kbd>Shift</kbd>+<kbd>Enter</kbd>, <kbd>r</kbd>, or <kbd>Space</kbd>+<kbd>r</kbd> | Run the cell and select the next one |
+| <kbd>Ctrl</kbd>+<kbd>Enter</kbd> or <kbd>Space</kbd> <kbd>Space</kbd> | Run the cell and stay on it |
+| <kbd>X</kbd> or `<leader>kx` | Run all cells |
+| <kbd>&lt;</kbd> or `<leader>k&lt;` | Run all cells above the selected one |
+| <kbd>&gt;</kbd> or `<leader>k&gt;` | Run the selected cell and all cells below |
 
-<kbd>Shift</kbd>+<kbd>Enter</kbd> and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> need a terminal with the kitty keyboard protocol; <kbd>r</kbd> and <kbd>Space</kbd> work everywhere. See [Terminal setup](/jotter/getting-started/terminal-setup/).
+<kbd>Shift</kbd>+<kbd>Enter</kbd> and <kbd>Ctrl</kbd>+<kbd>Enter</kbd> need a terminal with the kitty keyboard protocol; <kbd>r</kbd> and `<leader>` (default <kbd>Space</kbd>) work everywhere. See [Terminal setup](/jotter/getting-started/terminal-setup/).
+
+When [`leader`](/jotter/reference/configuration/#leader) is set to another key (or `"none"`), standalone <kbd>Space</kbd> runs the selected cell in place. Pressing `<leader>` or any prefix (`g`, `z`, `d`, `y`, `m`, `'`, `` ` ``) opens a floating hint menu configured via `[ui] prefix_hint` (`"bottom-right"`, `"bottom-left"`, or `"off"`), with sub-groups `<leader>c` (`+cell`), `<leader>k` (`+kernel`), `<leader>o` (`+output`), `<leader>u` (`+ui`), `<leader>z` (`+view`), and `<leader>f` (`+file`).
 
 ## The gutter
 
