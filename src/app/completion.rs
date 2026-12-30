@@ -302,24 +302,234 @@ pub(super) fn wants_dot_completion(line: &str) -> bool {
     (after_name || after_call) && !in_string_or_comment(head)
 }
 
-/// Whether the end of `line` sits inside a string literal or a `#` comment
-/// (Python rules, single-line approximation: triple-quoted strings spanning
-/// lines are not tracked).
-pub(super) fn in_string_or_comment(line: &str) -> bool {
-    let mut quote: Option<char> = None;
-    let mut chars = line.chars();
+/// `line` (text before the cursor) just got an identifier char that should
+/// auto-open completion: trailing token is at least 2 identifier chars, does
+/// not start with a digit, and is outside strings/comments.
+pub(super) fn wants_ident_completion(line: &str) -> bool {
+    let tok: String = line.chars().rev().take_while(|&c| is_ident(c)).collect();
+    tok.chars().count() >= 2
+        && tok.chars().last().is_some_and(|c| !c.is_ascii_digit())
+        && !in_string_or_comment(line)
+}
+
+/// `line` (text before the cursor) is directly inside a function/method call
+/// (`foo(`, `obj.m(a, `, `foo(kw=`, `foo(a`) and the keystroke should auto-open
+/// completion for parameters/values.
+pub(super) fn wants_call_completion(line: &str, key: KeyEvent) -> bool {
+    if key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) {
+        return false;
+    }
+    if !scan_line(line).open_call {
+        return false;
+    }
+    match key.code {
+        KeyCode::Char('(') => line.ends_with('('),
+        KeyCode::Char(',') => line.ends_with(','),
+        KeyCode::Char(' ') => {
+            line.strip_suffix(' ').is_some_and(|head| head.trim_end_matches(' ').ends_with(','))
+        }
+        KeyCode::Char('=') => {
+            line.ends_with('=')
+                && !line.ends_with("==")
+                && !line.ends_with("!=")
+                && !line.ends_with("<=")
+                && !line.ends_with(">=")
+        }
+        KeyCode::Char(ch) if is_ident(ch) => {
+            let tok: String = line.chars().rev().take_while(|&c| is_ident(c)).collect();
+            tok.chars().last().is_some_and(|c| !c.is_ascii_digit())
+        }
+        _ => false,
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Delim {
+    Call,
+    Group,
+    Bracket,
+    Brace,
+}
+
+struct LineScan {
+    in_str_or_comment: bool,
+    open_call: bool,
+}
+
+fn is_control_or_def_kw(word: &str) -> bool {
+    matches!(
+        word,
+        "def"
+            | "class"
+            | "if"
+            | "elif"
+            | "while"
+            | "for"
+            | "return"
+            | "yield"
+            | "assert"
+            | "with"
+            | "not"
+            | "and"
+            | "or"
+            | "in"
+            | "is"
+            | "except"
+            | "lambda"
+    )
+}
+
+fn push_code_char(
+    c: char,
+    delims: &mut Vec<Delim>,
+    last_non_ws: &mut Option<char>,
+    cur_word: &mut String,
+    prev_word: &mut String,
+) {
+    if is_ident(c) {
+        cur_word.push(c);
+        *last_non_ws = Some(c);
+        return;
+    }
+    if c.is_whitespace() {
+        if !cur_word.is_empty() {
+            *prev_word = std::mem::take(cur_word);
+        }
+        return;
+    }
+    match c {
+        '(' => {
+            let ident_before =
+                if cur_word.is_empty() { prev_word.as_str() } else { cur_word.as_str() };
+            let callable = last_non_ws.is_some_and(|p| is_ident(p) || p == ')' || p == ']')
+                && !matches!(prev_word.as_str(), "def" | "class")
+                && !is_control_or_def_kw(ident_before);
+            delims.push(if callable { Delim::Call } else { Delim::Group });
+        }
+        '[' => delims.push(Delim::Bracket),
+        '{' => delims.push(Delim::Brace),
+        ')' if matches!(delims.last(), Some(Delim::Call | Delim::Group)) => {
+            delims.pop();
+        }
+        ']' if delims.last() == Some(&Delim::Bracket) => {
+            delims.pop();
+        }
+        '}' if delims.last() == Some(&Delim::Brace) => {
+            delims.pop();
+        }
+        _ => {}
+    }
+    cur_word.clear();
+    prev_word.clear();
+    *last_non_ws = Some(c);
+}
+
+fn scan_line(line: &str) -> LineScan {
+    #[derive(Clone, Copy)]
+    enum State {
+        Code,
+        Str { quote: char, fstring: bool, brace_depth: usize },
+    }
+    let mut state = State::Code;
+    let mut chars = line.chars().peekable();
+    let mut delims = Vec::new();
+    let mut last_non_ws = None;
+    let mut cur_word = String::new();
+    let mut prev_word = String::new();
     while let Some(c) = chars.next() {
-        match (quote, c) {
-            (Some(_), '\\') => {
-                chars.next();
+        match &mut state {
+            State::Code => match c {
+                '\'' | '"' => {
+                    let is_f = !cur_word.is_empty()
+                        && cur_word.chars().all(|p| matches!(p, 'f' | 'F' | 'r' | 'R'))
+                        && cur_word.chars().any(|p| matches!(p, 'f' | 'F'));
+                    cur_word.clear();
+                    prev_word.clear();
+                    last_non_ws = Some(c);
+                    state = State::Str { quote: c, fstring: is_f, brace_depth: 0 };
+                }
+                '#' => return LineScan { in_str_or_comment: true, open_call: false },
+                _ => {
+                    push_code_char(c, &mut delims, &mut last_non_ws, &mut cur_word, &mut prev_word)
+                }
+            },
+            State::Str { quote, fstring, brace_depth } => {
+                if *brace_depth > 0 {
+                    match c {
+                        '{' => {
+                            *brace_depth += 1;
+                            push_code_char(
+                                c,
+                                &mut delims,
+                                &mut last_non_ws,
+                                &mut cur_word,
+                                &mut prev_word,
+                            );
+                        }
+                        '}' => {
+                            *brace_depth -= 1;
+                            push_code_char(
+                                c,
+                                &mut delims,
+                                &mut last_non_ws,
+                                &mut cur_word,
+                                &mut prev_word,
+                            );
+                        }
+                        '\'' | '"' if c != *quote => {
+                            cur_word.clear();
+                            prev_word.clear();
+                            last_non_ws = Some(c);
+                            let mut closed = false;
+                            while let Some(inner) = chars.next() {
+                                if inner == '\\' {
+                                    chars.next();
+                                } else if inner == c {
+                                    closed = true;
+                                    break;
+                                }
+                            }
+                            if !closed {
+                                return LineScan { in_str_or_comment: true, open_call: false };
+                            }
+                        }
+                        '#' => return LineScan { in_str_or_comment: true, open_call: false },
+                        _ => push_code_char(
+                            c,
+                            &mut delims,
+                            &mut last_non_ws,
+                            &mut cur_word,
+                            &mut prev_word,
+                        ),
+                    }
+                } else {
+                    match c {
+                        '\\' => {
+                            chars.next();
+                        }
+                        '{' if *fstring => {
+                            if chars.peek() == Some(&'{') {
+                                chars.next();
+                            } else {
+                                *brace_depth = 1;
+                            }
+                        }
+                        _ if c == *quote => state = State::Code,
+                        _ => {}
+                    }
+                }
             }
-            (Some(q), c) if c == q => quote = None,
-            (None, '\'' | '"') => quote = Some(c),
-            (None, '#') => return true,
-            _ => {}
         }
     }
-    quote.is_some()
+    let in_str_or_comment = matches!(state, State::Str { brace_depth: 0, .. });
+    let open_call = !in_str_or_comment && delims.last() == Some(&Delim::Call);
+    LineScan { in_str_or_comment, open_call }
+}
+
+/// Whether the end of `line` sits inside a string literal (outside `{...}`
+/// f-string expressions) or a `#` comment (single-line approximation).
+pub(super) fn in_string_or_comment(line: &str) -> bool {
+    scan_line(line).in_str_or_comment
 }
 
 impl App {
@@ -478,9 +688,7 @@ impl App {
         }
         let cfg = crate::config::get();
         let Some(editor) = &self.editor else { return };
-        if !(cfg.complete_on_dot
-            && key.code == KeyCode::Char('.')
-            && editor.mode() == ModeKind::Insert
+        if !(editor.mode() == ModeKind::Insert
             && crate::ui::notebook_language(&self.notebook) == "python"
             && self.notebook.cells.get(self.selected).is_some_and(|c| c.cell_type == "code"))
         {
@@ -490,7 +698,14 @@ impl App {
         let (row, col) = editor.cursor();
         let offset = char_offset(&source, (row, col));
         let line: String = source.split('\n').nth(row).unwrap_or("").chars().take(col).collect();
-        if wants_dot_completion(&line) {
+        let dot_trigger = cfg.complete_on_dot
+            && matches!(key.code, KeyCode::Char('.') | KeyCode::Backspace)
+            && wants_dot_completion(&line);
+        let ident_trigger = matches!(key.code, KeyCode::Char(ch) if is_ident(ch)
+            && !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+            && wants_ident_completion(&line));
+        let call_trigger = wants_call_completion(&line, key);
+        if dot_trigger || ident_trigger || call_trigger {
             self.request_completion(source, offset, false);
         }
     }
@@ -958,5 +1173,23 @@ mod tests {
         // Typing `e` narrows/re-ranks: prefix `re...` > substring `...re...` > subsequence `r...e`
         app.on_key(key('e'));
         assert_eq!(labels(&app), ["repo", "require", "prepend", "lreq~", "forline~"]);
+    }
+
+    #[test]
+    fn ident_and_call_completion_triggers() {
+        assert!(wants_ident_completion("pr"));
+        assert!(wants_ident_completion("np.li"));
+        assert!(!wants_ident_completion("p"));
+        assert!(!wants_ident_completion("12"));
+        assert!(!wants_ident_completion("# pr"));
+        assert!(!wants_ident_completion("'pr"));
+        assert!(wants_ident_completion("f'{val"));
+
+        assert!(wants_call_completion("foo(", key('(')));
+        assert!(wants_call_completion("foo(a,", key(',')));
+        assert!(wants_call_completion("foo(a, ", key(' ')));
+        assert!(wants_call_completion("foo(k=", key('=')));
+        assert!(!wants_call_completion("if (a", key('a')));
+        assert!(!wants_call_completion("foo(a==", key('=')));
     }
 }
