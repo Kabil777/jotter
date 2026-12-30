@@ -379,6 +379,7 @@ pub struct App {
     count: Option<usize>,
     /// Last status message sent to the log (ui::draw logs each one once).
     pub logged_status: Option<String>,
+    diag: diagnostics::DiagnosticsState,
 }
 
 /// Jump list depth (vim's is 100).
@@ -462,12 +463,14 @@ impl App {
             redo_stack: Vec::new(),
             count: None,
             logged_status: None,
+            diag: Default::default(),
         };
         app.disk_mtime = mtime(&app.path);
         if is_new && !app.is_scratch() {
             app.message = Some(format!("new notebook — w creates {}", app.path.display()));
         }
         app.check_autosave();
+        app.schedule_diagnostics();
         Ok(app)
     }
 

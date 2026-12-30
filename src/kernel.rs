@@ -63,6 +63,8 @@ pub enum Event {
     LanguageInfo(Value),
     /// Human-readable status (launch errors, ...).
     Info(String),
+    /// Active-cell inline diagnostics (syntax errors & lint warnings).
+    Diagnostics { epoch: u64, cell_id: String, source: String, items: Vec<crate::app::Diagnostic> },
 }
 
 pub struct Kernel {

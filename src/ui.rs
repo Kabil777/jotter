@@ -401,6 +401,9 @@ fn append_diag_virtual_text(
     let extra = matching.count();
     let (icon, style) = match first.severity {
         crate::app::DiagSeverity::Error => ("■", ERROR_STYLE),
+        crate::app::DiagSeverity::Warning => {
+            ("▲", Style::new().fg(Color::Yellow).add_modifier(Modifier::DIM | Modifier::ITALIC))
+        }
     };
     let room = max_w.saturating_sub(row.width());
     if room >= 8 {

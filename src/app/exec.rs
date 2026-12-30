@@ -499,6 +499,14 @@ impl App {
                 self.message = Some(format!("{reason} — R to restart"));
             }
             Event::Info(s) => self.message = Some(s),
+            Event::Diagnostics { epoch, cell_id, source, items } => {
+                if epoch == self.diag.pending_gen
+                    && self.active_cell_id(self.selected) == cell_id
+                    && self.active_cell_source_string().as_deref() == Some(source.as_str())
+                {
+                    self.diag.lint = Some((cell_id, source, items));
+                }
+            }
         }
     }
 }

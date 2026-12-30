@@ -43,6 +43,7 @@ impl App {
         if self.selected != before {
             self.exec.follow = false; // manual movement ends run-all following
         }
+        self.schedule_diagnostics();
         action
     }
 
